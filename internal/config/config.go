@@ -8,6 +8,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,7 +16,10 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/gofrs/flock"
+
 	"github.com/ravenmk2/muxcat/internal/output"
+	"github.com/ravenmk2/muxcat/schema"
 )
 
 // MainFile is the main config file name.
@@ -24,7 +28,7 @@ const MainFile = "config.json"
 // DirEnv is the environment variable that overrides the config directory.
 const DirEnv = "MUXCAT_HOME"
 
-// Doc is a config document. JSON numbers decode to float64.
+// Doc is a config document. Load decodes JSON numbers to float64.
 type Doc map[string]any
 
 // Version returns the document version, defaulting to 1 when absent.
@@ -61,12 +65,29 @@ func Path(name string) (string, error) {
 // Load reads a config document. A missing file yields the zero-value
 // document (version=1).
 func Load(name string) (Doc, error) {
+	return load(name, false)
+}
+
+// LoadValidatedMain distinguishes an absent config from a malformed one
+// before credentials are read or a master key is created.
+func LoadValidatedMain() (Doc, error) {
+	return load(MainFile, true)
+}
+
+func load(name string, validate bool) (Doc, error) {
 	path, err := Path(name)
 	if err != nil {
 		return nil, err
 	}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
+		// A dangling config symlink is an unreadable selection, not a
+		// fresh config. Falling back to an inherited key could lose access.
+		if validate {
+			if _, linkErr := os.Lstat(path); !errors.Is(linkErr, os.ErrNotExist) {
+				return nil, output.NewError(output.CodeConfigInvalid, "cannot read config.json", "check the config file and its target")
+			}
+		}
 		return Doc{"version": float64(1)}, nil
 	}
 	if err != nil {
@@ -74,14 +95,44 @@ func Load(name string) (Doc, error) {
 			fmt.Sprintf("failed to read config %s: %v", path, err), "")
 	}
 	var doc Doc
-	if err := json.Unmarshal(data, &doc); err != nil {
+	if validate {
+		if err := schema.Validate(name, data); err != nil {
+			return nil, output.NewError(output.CodeConfigInvalid,
+				"invalid config.json", "check config.json against the schema (props.key.source accepts file, keyring or env)")
+		}
+		// Source changes must preserve unrelated numeric settings exactly.
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.UseNumber()
+		err = decoder.Decode(&doc)
+	} else {
+		err = json.Unmarshal(data, &doc)
+	}
+	if err != nil || doc == nil {
 		return nil, output.NewError(output.CodeConfigInvalid,
-			fmt.Sprintf("config file %s is not valid JSON: %v", path, err), "fix the file or delete it and retry")
+			fmt.Sprintf("config file %s must contain a JSON object", path), "fix the file and retry")
 	}
 	if _, ok := doc["version"]; !ok {
 		doc["version"] = float64(1)
 	}
 	return doc, nil
+}
+
+// WithMainLock serializes read-modify-write operations, including backend
+// initialization. The separate lock stays valid across config.json renames.
+func WithMainLock(update func() error) error {
+	path, err := Path(".config.lock")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return output.NewError(output.CodeConfigInvalid, "failed to create config directory", "")
+	}
+	lock := flock.New(path)
+	if err := lock.Lock(); err != nil {
+		return output.NewError(output.CodeConfigInvalid, "failed to lock config directory", "")
+	}
+	defer func() { _ = lock.Unlock() }()
+	return update()
 }
 
 // Save writes a config document atomically: 2-space-indented JSON, temp

@@ -22,7 +22,7 @@
         "key": {
           "type": "object",
           "properties": {
-            "source": { "enum": ["keychain", "env"] }
+            "source": { "enum": ["file", "keyring", "env"] }
           },
           "additionalProperties": false
         }

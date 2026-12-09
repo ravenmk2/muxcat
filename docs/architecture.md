@@ -13,12 +13,23 @@ muxcat 是一个面向基础设施后端的统一命令行客户端：以内置 
 - 配置目录：`os.UserHomeDir()/.config/muxcat/`，全平台统一；环境变量 `MUXCAT_HOME` 覆盖。
 - `config.json` 为主配置，`version` + `props` 两层；`props.defaults` 存 `output`/`color`/`timeout`/`limit` 等默认值。`config get/set` 的点路径对 config.json 隐式补 `props.` 前缀。
 - 每个 connector 各自一个 JSON 文件（如 `sqlite.json`），`version` + `instances` / `connections` / `defaultConnection` 扁平结构。
-- 文件权限 0600（Windows 上尽力而为）；写入一律临时文件 + rename 原子写，JSON 两空格缩进。
+- JSON 配置文件权限为 0600（Windows 上尽力而为），通过临时文件 + rename 原子写入，使用两空格缩进。主配置的读改写和密钥初始化共用配置目录中的 `.config.lock`，防止并发命令覆盖选择或生成多把文件密钥。
 - `muxcat config validate [file...]` 用 `go:embed` 进二进制的 JSON Schema（Draft 2020-12，`schema/` 目录）校验，无参时校验配置目录下全部已知文件。
 
 ## 安全
 
-- 主密钥随机生成存 OS keychain（`zalando/go-keyring`，service `muxcat`、key `master-key`）；`MUXCAT_KEY`（base64 编码的 32 字节）为兜底来源；两者皆无时报 `KEY_UNAVAILABLE` 并提示 `muxcat config key init`。
+- 主密钥来源由 `config.json` 中的 `props.key.source` 决定。仅当字段缺失时，CI 可直接注入有效的 `MUXCAT_KEY` 使用加解密，读取密钥不会写入配置。配置损坏、来源为空、类型错误或值未知均返回 `CONFIG_INVALID`。
+
+| 来源 | 读取与初始化 |
+|---|---|
+| `file` | 读取配置目录下的 `key`。首次选择时可创建 32 字节随机数据，以原始二进制保存。默认路径为 `~/.config/muxcat/key`，随 `MUXCAT_HOME` 移动。Linux 上新建目录权限为 0700，密钥文件为 0600。 |
+| `keyring` | 从系统 keyring 的 `muxcat` / `master-key` 条目读取。首次选择时复用有效条目，条目缺失时生成随机密钥。 |
+| `env` | 从 `MUXCAT_KEY` 读取，要求标准 Base64 编码，解码后恰好 32 字节。初始化仅验证变量并记录来源。 |
+
+- `muxcat config key init [--source=file|keyring|env]` 在后端准备成功后记录来源。首次省略参数时，Linux 选 `file`，Windows 和 macOS 选 `keyring`。再次运行时沿用当前选择和密钥。已选来源不可用时返回 `KEY_UNAVAILABLE`，包括密钥丢失、不可读或格式无效。进程继承的 `MUXCAT_KEY` 不会覆盖已选的文件或 keyring。
+- 已有凭据使用系统 keyring、配置尚无来源字段的用户，可运行 `muxcat config key init --source=keyring` 复用原条目。
+- `muxcat config key unset-source` 仅删除来源字段，可重复执行。切换前先撤销，再初始化目标来源。原文件或 keyring 条目可在重选时复用。已有密文始终需要原来的 32 字节密钥，撤销和重选都不会重新加密凭据。
+- `muxcat config key status --json` 的 `data.initialized` 表示是否已显式选择来源，`source` 表示本次解析到的来源。状态只包含已检查的信息。直接使用环境变量时可见 `initialized: false`、`source: "env"`、`env_set: true`、`env_valid: true`。文件和 keyring 的诊断字段分别为 `file_exists` / `file_valid` 和 `keychain_available` / `keychain_has_key`。来源不可用时，失败 envelope 可携带已检查的状态。
 - 秘密加密：AES-256-GCM，随机 nonce，密文为 `enc:v1:` + base64(nonce|ciphertext)。秘密在内存中用 `[]byte` 持有。
 - `--password` 类明文凭据参数保留但应 stderr 警告（后续 connector 适用；sqlite 无密码字段）。
 
@@ -77,7 +88,7 @@ muxcat/
 ├── internal/
 │   ├── cli/               # cobra 命令树：root、config 组、connector 挂载、统一错误出口、渲染管线
 │   ├── config/            # 配置目录解析、Load/Save（原子写）、点路径 Get/Set
-│   ├── secret/            # 主密钥（keychain/MUXCAT_KEY）、AES-256-GCM 加解密
+│   ├── secret/            # 主密钥来源（file/keyring/env）、AES-256-GCM 加解密
 │   ├── output/            # Renderer（json/tsv/table/plain）、envelope、TTY/颜色决策、退出码与错误码
 │   ├── upgrade/           # 自更新：GitHub release 查询、带重试下载、checksum 校验、自替换（见 docs/upgrade.md）
 │   └── connector/

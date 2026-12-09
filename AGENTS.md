@@ -10,7 +10,7 @@ muxcat/
 ├── internal/            # 应用私有代码
 │   ├── cli/             # cobra 命令树：root、config 组、connector 注册
 │   ├── config/          # 配置读写、原子写、点路径 get/set、MUXCAT_HOME
-│   ├── secret/          # keychain/env 主密钥、AES-256-GCM、enc:v1: blob
+│   ├── secret/          # file/keyring/env 主密钥、AES-256-GCM、enc:v1: blob
 │   ├── output/          # Renderer、envelope、TTY/降级检测、退出码
 │   ├── upgrade/         # 自更新：GitHub release 查询、带重试下载、checksum 校验、自替换
 │   └── connector/       # connector 注册表及各 connector 实现
@@ -35,7 +35,9 @@ muxcat/
 
 **所有功能禁止明文输出密码、密钥等凭据。** 任何输出通道（table/plain/tsv/json、stderr、错误消息、hint、日志）都不得回显明文凭据。具体要求：
 
-- 凭据落盘仅允许 `enc:v1:` blob；解密后的明文只存在于内存，不得写入任何输出
+- 连接凭据落盘仅允许 `enc:v1:` blob；解密后的明文只存在于内存，不得写入任何输出
+- 主密钥读取遵循 `props.key.source`（`file` / `keyring` / `env`）。仅字段缺失时允许直接使用 `MUXCAT_KEY`。文件来源使用配置目录（默认 `~/.config/muxcat`，可用 `MUXCAT_HOME` 覆盖）的 `key`，保存恰好 32 个原始字节，Linux 上新建目录 0700、文件 0600。
+- `config key init` 首次在 Linux 默认选择 file，在 Windows 和 macOS 默认选择 keyring。重复初始化复用密钥。切换前用 `config key unset-source` 撤销选择，保留原密钥与密文。新来源需提供同一把密钥才能继续解密旧凭据。`config key status` 与加解密共用解析逻辑。
 - `conn ls` / `conn show` 等命令不回显密码字段
 - `--password` 等明文 flag 仅作输入入口：打 stderr 警告后加密存储，不回显
 - 连接串/DSN 内含解密后凭据，不得出现在错误消息或日志中
