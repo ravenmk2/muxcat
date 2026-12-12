@@ -16,8 +16,17 @@ func platformReplace(newBinary, target string) (string, error) {
 		return "", err
 	}
 	tmpName := tmp.Name()
-	_ = tmp.Close()
-	if err := copyFile(newBinary, tmpName, 0o755); err != nil {
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return "", err
+	}
+	if err := copyFile(newBinary, tmpName, 0o600); err != nil {
+		_ = os.Remove(tmpName)
+		return "", err
+	}
+	// CreateTemp creates a 0600 file. Reopening it in copyFile does not
+	// change its mode, so set the executable bits before the atomic swap.
+	if err := os.Chmod(tmpName, 0o755); err != nil {
 		_ = os.Remove(tmpName)
 		return "", err
 	}

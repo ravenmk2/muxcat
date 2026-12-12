@@ -403,7 +403,33 @@ func TestPlatformReplace(t *testing.T) {
 		if err != nil || string(old) != "old" {
 			t.Fatalf("backup content = %q, %v; want the previous binary", old, err)
 		}
-	} else if backup != "" {
+		return
+	}
+	if backup != "" {
 		t.Fatalf("unix replace must not produce a backup, got %q", backup)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o755 {
+		t.Fatalf("installed executable mode = %04o, want 0755", mode)
+	}
+}
+
+func TestPlatformReplaceMissingSource(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, BinaryName(runtime.GOOS))
+	if err := os.WriteFile(target, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := platformReplace(filepath.Join(dir, "missing"), target); err == nil {
+		t.Fatal("replacement with missing source succeeded")
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != "old" {
+		t.Fatal("failed replacement did not preserve the original binary")
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Fatal("failed replacement left extra files")
 	}
 }
