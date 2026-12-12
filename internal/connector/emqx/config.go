@@ -1,7 +1,6 @@
 package emqx
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/url"
 	"strings"
@@ -35,58 +34,21 @@ type Connection struct {
 }
 
 // Config is the emqx.json model.
-type Config struct {
-	Version           int                   `json:"version"`
-	Instances         map[string]Instance   `json:"instances,omitempty"`
-	Connections       map[string]Connection `json:"connections,omitempty"`
-	DefaultConnection string                `json:"defaultConnection,omitempty"`
+type Config config.Connector[Instance, Connection]
+
+var store = config.Store[Instance, Connection]{
+	File:       FileName,
+	InstanceOf: func(c Connection) string { return c.Instance },
+	NotFound:   connNotFound,
 }
 
-// loadConfig reads emqx.json; a missing file yields an empty config.
 func loadConfig() (*Config, error) {
-	doc, err := config.Load(FileName)
-	if err != nil {
-		return nil, err
-	}
-	return docToConfig(doc)
+	cfg, err := store.Load()
+	return (*Config)(cfg), err
 }
 
-func docToConfig(doc config.Doc) (*Config, error) {
-	raw, err := json.Marshal(doc)
-	if err != nil {
-		return nil, err
-	}
-	var c Config
-	if err := json.Unmarshal(raw, &c); err != nil {
-		return nil, output.NewError(output.CodeConfigInvalid, FileName+" has invalid structure: "+err.Error(), "")
-	}
-	if c.Instances == nil {
-		c.Instances = map[string]Instance{}
-	}
-	if c.Connections == nil {
-		c.Connections = map[string]Connection{}
-	}
-	return &c, nil
-}
-
-func configToDoc(c *Config) (config.Doc, error) {
-	raw, err := json.Marshal(c)
-	if err != nil {
-		return nil, err
-	}
-	var doc config.Doc
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, err
-	}
-	return doc, nil
-}
-
-func saveConfig(c *Config) error {
-	doc, err := configToDoc(c)
-	if err != nil {
-		return err
-	}
-	return config.Save(FileName, doc)
+func (cfg *Config) remove(name string) error {
+	return store.Remove(name, (*config.Connector[Instance, Connection])(cfg))
 }
 
 // resolve resolves a connection from the -c/--conn flag, falling back to
@@ -165,7 +127,7 @@ func normalizeURL(raw string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return "", output.NewError(output.CodeConfigInvalid,
-			"invalid url: "+raw, "example: http://127.0.0.1:18083 or https://emqx.example.com")
+			"invalid url", "example: http://127.0.0.1:18083 or https://emqx.example.com")
 	}
 	if u.User != nil {
 		return "", output.NewError(output.CodeConfigInvalid,

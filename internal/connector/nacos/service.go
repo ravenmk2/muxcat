@@ -59,7 +59,7 @@ func newServiceLsCmd() *cobra.Command {
 			for _, s := range page.Services {
 				rows = append(rows, []any{s.Name, s.Group})
 			}
-			rows, truncated := applyLimit(rows, limit)
+			rows, truncated := output.ApplyLimit(rows, limit)
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:   []string{"service", "group"},
 				Rows:      rows,
@@ -144,7 +144,7 @@ func newInstanceLsCmd() *cobra.Command {
 			for _, h := range hosts {
 				rows = append(rows, []any{h.IP, h.Port, h.Weight, h.Healthy, h.Enabled})
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:   []string{"ip", "port", "weight", "healthy", "enabled"},
 				Rows:      rows,

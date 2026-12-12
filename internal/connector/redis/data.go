@@ -467,7 +467,7 @@ across invocations but carry no snapshot semantics.`,
 					rows = append(rows, []any{k})
 				}
 				var trunc bool
-				rows, trunc = applyLimit(rows, cli.FlagLimit(cmd))
+				rows, trunc = output.ApplyLimit(rows, cli.FlagLimit(cmd))
 				m := meta(cfg, conn, name, start, trunc)
 				m.Cursor = &next
 				return cli.RenderResult(cmd, &output.Result{
@@ -761,14 +761,6 @@ func newHGetCmd() *cobra.Command {
 	return c
 }
 
-// applyLimit caps rows at limit (when > 0) and reports truncation.
-func applyLimit(rows [][]any, limit int) ([][]any, bool) {
-	if limit > 0 && len(rows) > limit {
-		return rows[:limit], true
-	}
-	return rows, false
-}
-
 func newHGetAllCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "hgetall <key>",
@@ -813,7 +805,7 @@ func newHGetAllCmd() *cobra.Command {
 				rows = append(rows, []any{f, v})
 			}
 			var rowTrunc bool
-			rows, rowTrunc = applyLimit(rows, cli.FlagLimit(cmd))
+			rows, rowTrunc = output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns: []string{"field", "value"},
 				Rows:    rows,
@@ -872,7 +864,7 @@ func newLRangeCmd() *cobra.Command {
 				rows = append(rows, []any{startIdx + int64(i), rv})
 			}
 			var rowTrunc bool
-			rows, rowTrunc = applyLimit(rows, cli.FlagLimit(cmd))
+			rows, rowTrunc = output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns: []string{"index", "value"},
 				Rows:    rows,
@@ -927,7 +919,7 @@ func newSMembersCmd() *cobra.Command {
 				rows = append(rows, []any{rv})
 			}
 			var rowTrunc bool
-			rows, rowTrunc = applyLimit(rows, cli.FlagLimit(cmd))
+			rows, rowTrunc = output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns: []string{"member"},
 				Rows:    rows,
@@ -997,7 +989,7 @@ func newZRangeCmd() *cobra.Command {
 				rows = append(rows, []any{rv, z.Score})
 			}
 			var rowTrunc bool
-			rows, rowTrunc = applyLimit(rows, cli.FlagLimit(cmd))
+			rows, rowTrunc = output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns: []string{"member", "score"},
 				Rows:    rows,
@@ -1157,7 +1149,7 @@ func newConfigGetCmd() *cobra.Command {
 				rows = append(rows, []any{f, v})
 			}
 			var rowTrunc bool
-			rows, rowTrunc = applyLimit(rows, cli.FlagLimit(cmd))
+			rows, rowTrunc = output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns: []string{"field", "value"},
 				Rows:    rows,

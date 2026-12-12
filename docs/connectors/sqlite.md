@@ -33,11 +33,15 @@ SQLite 是 muxcat 的首个 connector，也是后续 connector 设计文档的�
 | `sqlite conn rm <name> [--yes]` | 删除连接；非 TTY 必须 `--yes`，TTY 弹确认 |
 | `sqlite conn default <name>` | 设为默认连接 |
 | `sqlite conn test <name>` | 打开 + `SELECT 1`，返回延迟（`latency_ms` 与 meta.elapsed_ms） |
-| `sqlite query [-c NAME] "SQL" [--limit N]` | 执行 SQL |
+| `sqlite query [-c NAME] "SQL" [--limit N] [--stream jsonl\|tsv]` | 执行 SQL |
 | `sqlite tables [-c NAME]` | 列出 `sqlite_master` 中的表与视图（排除 `sqlite_%` 内部对象） |
 | `sqlite schema [-c NAME] [table]` | 无参输出全库 DDL，有参输出单表 DDL；对象不存在报 `QUERY_ERROR` |
 | `sqlite describe [-c NAME] <table>` | 表/视图的列定义（`pragma_table_info`，参数绑定），输出 `cid, name, type, notnull, default, pk`；对象不存在报 `QUERY_ERROR` |
 | `sqlite status [-c NAME]` | 数据库状态：version、journal_mode、page_size/page_count、freelist_count、size_bytes（= page_size × page_count）、file_size_bytes、wal（`<file>-wal` 是否存在）；`:memory:` 连接省略文件项。table 两列固定顺序，JSON 为 `{"metrics": {...}}` |
+
+### query 流式输出
+
+结果集可用 `--stream jsonl` 按列序逐行输出数组，或用 `--stream tsv` 输出表头及逐行数据，含特殊字符的字段使用引号转义。两者都遵循 `--limit`，不缓存完整结果，不输出 envelope。需要完整导出时指定 `--limit 0`，并检查退出码，执行失败时可能已经输出部分行。JSON 默认模式可用 `--output plain` 覆盖。详见 [统一输出契约](../architecture.md#输出契约)。
 
 ### query 的 data 形状
 

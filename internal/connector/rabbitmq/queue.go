@@ -93,7 +93,7 @@ func newQueueLsCmd() *cobra.Command {
 					megaBytes(q["memory"]),
 				})
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  []string{"name", "vhost", "type", "state", "messages", "ready", "unacked", "consumers", "memory"},
 				Rows:     rows,

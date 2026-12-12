@@ -231,3 +231,11 @@ func (p plainRenderer) Render(w io.Writer, r *Result) error {
 	}
 	return nil
 }
+
+// ApplyLimit caps rows and reports whether the result is partial.
+func ApplyLimit(rows [][]any, limit int) ([][]any, bool) {
+	if limit > 0 && len(rows) > limit {
+		return rows[:limit], true
+	}
+	return rows, false
+}

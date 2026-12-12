@@ -64,7 +64,7 @@ func newChannelLsCmd() *cobra.Command {
 					numOf(ch["consumer_count"]),
 				})
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  []string{"name", "vhost", "user", "state", "mode", "unacked", "prefetch", "consumers"},
 				Rows:     rows,

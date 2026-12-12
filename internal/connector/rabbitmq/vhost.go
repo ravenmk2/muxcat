@@ -63,7 +63,7 @@ func newVhostLsCmd() *cobra.Command {
 					str(v["description"]), strings.Join(tags, ","),
 				})
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  []string{"name", "tracing", "messages", "ready", "unacked", "description", "tags"},
 				Rows:     rows,

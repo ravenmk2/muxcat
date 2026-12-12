@@ -3,6 +3,10 @@
   "$id": "https://github.com/ravenmk2/muxcat/schema/connector-common.schema.json",
   "title": "Common connector config skeleton (Connector -> Instance -> Connection)",
   "$defs": {
+    "credential": {
+      "type": "string",
+      "pattern": "^(?:enc:v1:[A-Za-z0-9+/]+=*|)$"
+    },
     "connection": {
       "type": "object",
       "required": ["instance"],

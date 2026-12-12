@@ -31,7 +31,7 @@
         "instance": { "type": "string", "minLength": 1 },
         "org": { "type": "string" },
         "username": { "type": "string" },
-        "password": { "type": "string" },
+        "password": { "$ref": "connector-common.schema.json#/$defs/credential" },
         "readonly": { "type": "boolean" },
         "timeout": { "type": "string" }
       },

@@ -841,3 +841,11 @@ func TestIsNoPerm(t *testing.T) {
 		t.Fatal("nil is not NOPERM")
 	}
 }
+
+func saveConfig(cfg *Config) error {
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(os.Getenv("MUXCAT_HOME"), FileName), data, 0o600)
+}

@@ -44,14 +44,6 @@ func decodeBody(raw []byte) (any, error) {
 	return v, nil
 }
 
-// applyLimit truncates rows to the global --limit (0 disables truncation).
-func applyLimit(rows [][]any, limit int) ([][]any, bool) {
-	if limit > 0 && len(rows) > limit {
-		return rows[:limit], true
-	}
-	return rows, false
-}
-
 // validStreamType checks the --type enum of the streams APIs.
 func validStreamType(t string) bool {
 	switch t {
@@ -124,7 +116,7 @@ func newStreamLsCmd() *cobra.Command {
 					}
 				}
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  cols,
 				Rows:     rows,
@@ -179,7 +171,7 @@ func newStreamSchemaCmd() *cobra.Command {
 					}
 				}
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  cols,
 				Rows:     rows,

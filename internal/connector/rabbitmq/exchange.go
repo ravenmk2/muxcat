@@ -71,7 +71,7 @@ func newExchangeLsCmd() *cobra.Command {
 					boolOf(e["internal"]),
 				})
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  []string{"name", "vhost", "type", "durable", "auto_delete", "internal"},
 				Rows:     rows,

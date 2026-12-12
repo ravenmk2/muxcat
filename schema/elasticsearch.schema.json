@@ -30,8 +30,8 @@
       "properties": {
         "instance": { "type": "string", "minLength": 1 },
         "username": { "type": "string" },
-        "password": { "type": "string" },
-        "apiKey": { "type": "string" },
+        "password": { "$ref": "connector-common.schema.json#/$defs/credential" },
+        "apiKey": { "$ref": "connector-common.schema.json#/$defs/credential" },
         "readonly": { "type": "boolean" },
         "timeout": { "type": "string" },
         "insecureSkipVerify": { "type": "boolean" }

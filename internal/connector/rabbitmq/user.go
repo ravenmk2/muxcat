@@ -80,7 +80,7 @@ func newUserLsCmd() *cobra.Command {
 					str(u["name"]), userTags(u["tags"]), boolOf(u["is_internal"]),
 				})
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  []string{"name", "tags", "is_internal"},
 				Rows:     rows,

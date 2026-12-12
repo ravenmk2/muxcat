@@ -4,13 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
+	"github.com/ravenmk2/muxcat/internal/connector/sqlutil"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
@@ -54,14 +54,8 @@ func resolveTarget(cmd *cobra.Command) (*Config, string, Connection, error) {
 	return cfg, name, conn, nil
 }
 
-// columnInfo is an element of columns in query data.
-type columnInfo struct {
-	Name string `json:"name"`
-	Type string `json:"type"`
-}
-
 func newQueryCmd() *cobra.Command {
-	return &cobra.Command{
+	c := &cobra.Command{
 		Use:   `query "SQL"`,
 		Short: "Execute SQL (SELECT-like statements return a result set, others report rows_affected)",
 		Long: `Execute one SQL statement. A statement leading with
@@ -71,6 +65,8 @@ Exec and reports rows_affected. Leading comments and parentheses
 are skipped when routing (known limitation: a string literal
 containing the word "returning" trips the RETURNING heuristic).
 
+Use --stream jsonl or --stream tsv for incremental rows in text mode.
+Streams respect --limit, have no envelope, and may be partial on error.
 Result sets are capped by --limit (meta.truncated reports an
 early stop; --limit 0 disables the cap). NULL renders as NULL,
 BLOB columns as 0x hex. On a readonly connection (mode=ro)
@@ -88,6 +84,9 @@ writes are rejected by SQLite as READONLY_VIOLATION.`,
 				return err
 			}
 			if err := guardQuery(conn, args[0]); err != nil {
+				return err
+			}
+			if err := sqlutil.CheckStream(cmd, isQuery(args[0])); err != nil {
 				return err
 			}
 			timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
@@ -108,6 +107,8 @@ writes are rejected by SQLite as READONLY_VIOLATION.`,
 			return runExec(cmd, ctx, db, name, args[0], start)
 		},
 	}
+	sqlutil.StreamFlag(c)
+	return c
 }
 
 // runRows executes a query statement, truncating at --limit and setting
@@ -119,70 +120,14 @@ func runRows(cmd *cobra.Command, ctx context.Context, db *sql.DB, connName, sqlT
 	}
 	defer func() { _ = rs.Close() }()
 
-	colTypes, err := rs.ColumnTypes()
+	result, truncated, err := sqlutil.ReadRows(cmd, rs, cellStyle)
 	if err != nil {
-		return classifyErr(err, "query failed")
-	}
-	cols := make([]columnInfo, len(colTypes))
-	names := make([]string, len(colTypes))
-	for i, ct := range colTypes {
-		cols[i] = columnInfo{Name: ct.Name(), Type: ct.DatabaseTypeName()}
-		names[i] = ct.Name()
-	}
-
-	limit := cli.FlagLimit(cmd)
-	rows := make([][]any, 0)
-	truncated := false
-	for rs.Next() {
-		// Read one extra row to detect truncation.
-		if limit > 0 && len(rows) >= limit {
-			truncated = true
-			break
-		}
-		vals := make([]any, len(colTypes))
-		ptrs := make([]any, len(colTypes))
-		for i := range vals {
-			ptrs[i] = &vals[i]
-		}
-		if err := rs.Scan(ptrs...); err != nil {
-			return classifyErr(err, "failed to read results")
-		}
-		// Type-aware []byte handling: BLOB columns keep their raw bytes
-		// (text renderers hex them; JSON gets the hex form below),
-		// everything else converts to string.
-		for i, v := range vals {
-			if b, ok := v.([]byte); ok && !output.IsBinaryType(cols[i].Type) {
-				vals[i] = string(b)
-			}
-		}
-		rows = append(rows, vals)
-	}
-	if err := rs.Err(); err != nil {
 		return classifyErr(err, "failed to read results")
 	}
-
-	data := map[string]any{
-		"columns":       cols,
-		"rows":          output.BinaryCellsToHex(rows),
-		"row_count":     len(rows),
-		"rows_affected": 0,
+	if result == nil {
+		return nil
 	}
-	return cli.RenderResult(cmd, &output.Result{
-		Columns:     names,
-		ColumnTypes: dbTypes(cols),
-		Rows:        rows,
-		JSONData:    data,
-		CellStyle:   cellStyle,
-	}, meta(connName, start, truncated))
-}
-
-// dbTypes extracts the type names of query columns.
-func dbTypes(cols []columnInfo) []string {
-	types := make([]string, len(cols))
-	for i, c := range cols {
-		types[i] = c.Type
-	}
-	return types
+	return cli.RenderResult(cmd, result, meta(connName, start, truncated))
 }
 
 // runExec executes a non-query statement and reports rows_affected. Writes
@@ -194,16 +139,7 @@ func runExec(cmd *cobra.Command, ctx context.Context, db *sql.DB, connName, sqlT
 		return classifyErr(err, "execution failed")
 	}
 	affected, _ := res.RowsAffected()
-	data := map[string]any{
-		"columns":       []columnInfo{},
-		"rows":          [][]any{},
-		"row_count":     0,
-		"rows_affected": affected,
-	}
-	return cli.RenderResult(cmd, &output.Result{
-		Message:  "OK, rows affected: " + strconv.FormatInt(affected, 10),
-		JSONData: data,
-	}, meta(connName, start, false))
+	return cli.RenderResult(cmd, sqlutil.ExecResult(affected), meta(connName, start, false))
 }
 
 func newTablesCmd() *cobra.Command {

@@ -49,14 +49,9 @@ func newConnAddCmd() *cobra.Command {
   muxcat sqlite conn add ro --path ./app.db --readonly`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
-			cfg, err := loadConfig()
-			if err != nil {
-				return err
-			}
 			name := args[0]
-			if _, exists := cfg.Connections[name]; exists {
-				return output.NewError(output.CodeConfigInvalid,
-					"connection already exists: "+name, "remove it first with muxcat sqlite conn rm "+name)
+			if err := store.CheckAdd(name); err != nil {
+				return err
 			}
 
 			path := cli.FlagString(cmd, "path")
@@ -94,12 +89,9 @@ func newConnAddCmd() *cobra.Command {
 				}
 			}
 
-			cfg.Instances[name] = Instance{Path: path, EnsureDb: ensureDb}
-			cfg.Connections[name] = Connection{Instance: name, Readonly: readonly, Timeout: timeout}
-			if cli.FlagBool(cmd, "set-default") || cfg.DefaultConnection == "" {
-				cfg.DefaultConnection = name
-			}
-			if err := saveConfig(cfg); err != nil {
+			inst := Instance{Path: path, EnsureDb: ensureDb}
+			conn := Connection{Instance: name, Readonly: readonly, Timeout: timeout}
+			if _, err := store.Add(name, inst, conn, cli.FlagBool(cmd, "set-default")); err != nil {
 				return err
 			}
 			return cli.RenderResult(cmd, &output.Result{
@@ -222,7 +214,7 @@ func newConnRmCmd() *cobra.Command {
 				return err
 			}
 			name := args[0]
-			conn, ok := cfg.Connections[name]
+			_, ok := cfg.Connections[name]
 			if !ok {
 				return connNotFound(name)
 			}
@@ -243,31 +235,7 @@ func newConnRmCmd() *cobra.Command {
 				}
 			}
 
-			delete(cfg.Connections, name)
-			// Remove the same-named instance when no other connection
-			// references it.
-			referenced := false
-			for _, c := range cfg.Connections {
-				if c.Instance == conn.Instance {
-					referenced = true
-					break
-				}
-			}
-			if !referenced {
-				delete(cfg.Instances, conn.Instance)
-			}
-			if cfg.DefaultConnection == name {
-				cfg.DefaultConnection = ""
-				rest := make([]string, 0, len(cfg.Connections))
-				for n := range cfg.Connections {
-					rest = append(rest, n)
-				}
-				sort.Strings(rest)
-				if len(rest) > 0 {
-					cfg.DefaultConnection = rest[0]
-				}
-			}
-			if err := saveConfig(cfg); err != nil {
+			if err := cfg.remove(name); err != nil {
 				return err
 			}
 			return cli.RenderResult(cmd, &output.Result{
@@ -285,16 +253,8 @@ func newConnDefaultCmd() *cobra.Command {
 		Example: `  muxcat sqlite conn default local`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
-			cfg, err := loadConfig()
-			if err != nil {
-				return err
-			}
 			name := args[0]
-			if _, ok := cfg.Connections[name]; !ok {
-				return connNotFound(name)
-			}
-			cfg.DefaultConnection = name
-			if err := saveConfig(cfg); err != nil {
+			if _, err := store.SetDefault(name); err != nil {
 				return err
 			}
 			return cli.RenderResult(cmd, &output.Result{

@@ -30,7 +30,7 @@
       "properties": {
         "instance": { "type": "string", "minLength": 1 },
         "username": { "type": "string" },
-        "token": { "type": "string" },
+        "token": { "$ref": "connector-common.schema.json#/$defs/credential" },
         "readonly": { "type": "boolean" },
         "timeout": { "type": "string" }
       },

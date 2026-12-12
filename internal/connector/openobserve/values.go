@@ -99,7 +99,7 @@ with --no-count).`,
 					rows = append(rows, []any{h.Field, v.Key, count})
 				}
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  cols,
 				Rows:     rows,

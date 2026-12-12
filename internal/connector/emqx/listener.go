@@ -64,7 +64,7 @@ func newListenerLsCmd() *cobra.Command {
 					st["max_connections"],
 				})
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns: []string{"id", "type", "name", "bind", "running", "current_connections", "max_connections"},
 				Rows:    rows,

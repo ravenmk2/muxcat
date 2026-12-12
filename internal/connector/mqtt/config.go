@@ -1,7 +1,6 @@
 package mqtt
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/url"
 	"strings"
@@ -51,64 +50,22 @@ type Connection struct {
 }
 
 // Config is the mqtt.json model.
-type Config struct {
-	Version           int                   `json:"version"`
-	Instances         map[string]Instance   `json:"instances,omitempty"`
-	Connections       map[string]Connection `json:"connections,omitempty"`
-	DefaultConnection string                `json:"defaultConnection,omitempty"`
+type Config config.Connector[Instance, Connection]
+
+var store = config.Store[Instance, Connection]{
+	File:             FileName,
+	InstanceOf:       func(c Connection) string { return c.Instance },
+	NotFound:         connNotFound,
+	ValidateInstance: func(i Instance) *output.Error { return validateProtocolVersion(i.ProtocolVersion) },
 }
 
-// loadConfig reads mqtt.json; a missing file yields an empty config.
 func loadConfig() (*Config, error) {
-	doc, err := config.Load(FileName)
-	if err != nil {
-		return nil, err
-	}
-	return docToConfig(doc)
+	cfg, err := store.Load()
+	return (*Config)(cfg), err
 }
 
-func docToConfig(doc config.Doc) (*Config, error) {
-	raw, err := json.Marshal(doc)
-	if err != nil {
-		return nil, err
-	}
-	var c Config
-	if err := json.Unmarshal(raw, &c); err != nil {
-		return nil, output.NewError(output.CodeConfigInvalid, FileName+" has invalid structure: "+err.Error(), "")
-	}
-	for name, inst := range c.Instances {
-		if err := validateProtocolVersion(inst.ProtocolVersion); err != nil {
-			return nil, output.NewError(output.CodeConfigInvalid,
-				fmt.Sprintf("instance %q: %s", name, err.Message), err.Hint)
-		}
-	}
-	if c.Instances == nil {
-		c.Instances = map[string]Instance{}
-	}
-	if c.Connections == nil {
-		c.Connections = map[string]Connection{}
-	}
-	return &c, nil
-}
-
-func configToDoc(c *Config) (config.Doc, error) {
-	raw, err := json.Marshal(c)
-	if err != nil {
-		return nil, err
-	}
-	var doc config.Doc
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, err
-	}
-	return doc, nil
-}
-
-func saveConfig(c *Config) error {
-	doc, err := configToDoc(c)
-	if err != nil {
-		return err
-	}
-	return config.Save(FileName, doc)
+func (cfg *Config) remove(name string) error {
+	return store.Remove(name, (*config.Connector[Instance, Connection])(cfg))
 }
 
 // validateProtocolVersion enforces the strict version enum (0 defaults
@@ -176,14 +133,13 @@ func normalizeURL(raw string) (string, error) {
 		// The raw input may embed user:pass@ credentials; a parse failure
 		// must not echo it back.
 		return "", output.NewError(output.CodeConfigInvalid,
-			"invalid url: cannot parse it", "example: mqtt://127.0.0.1:1883, mqtts://broker.example.com:8883 or ws://host:8083/mqtt")
+			"invalid url: cannot parse it", "example: mqtt://127.0.0.1:1883, mqtts://broker.example.com:8883 or ws://example.com:8083/mqtt")
 	}
 	scheme := u.Scheme
 	if alias, ok := schemeAliases[scheme]; ok {
 		scheme = alias
 	}
-	// Reject embedded credentials before any branch that echoes the raw
-	// input: user:pass@ must never appear in an error message.
+	// Reject embedded credentials before constructing the endpoint.
 	if u.User != nil {
 		return "", output.NewError(output.CodeConfigInvalid,
 			"url must not contain credentials (user:password@host)",
@@ -191,7 +147,7 @@ func normalizeURL(raw string) (string, error) {
 	}
 	if _, ok := defaultPorts[scheme]; !ok || u.Host == "" {
 		return "", output.NewError(output.CodeConfigInvalid,
-			"invalid url: "+raw, "example: mqtt://127.0.0.1:1883, mqtts://broker.example.com:8883 or ws://host:8083/mqtt")
+			"invalid url", "example: mqtt://127.0.0.1:1883, mqtts://broker.example.com:8883 or ws://example.com:8083/mqtt")
 	}
 	u.Scheme = scheme
 	if u.Port() == "" {

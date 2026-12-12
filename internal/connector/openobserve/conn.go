@@ -53,26 +53,9 @@ func newConnAddCmd() *cobra.Command {
   muxcat openobserve conn add ro --url http://127.0.0.1:5080 --username reader@example.com --readonly`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
-			cfg, err := loadConfig()
-			if err != nil {
-				return err
-			}
 			name := args[0]
-			if _, exists := cfg.Connections[name]; exists {
-				return output.NewError(output.CodeConfigInvalid,
-					"connection already exists: "+name, "remove it first with muxcat openobserve conn rm "+name)
-			}
-			// Refuse to overwrite a same-named instance while another
-			// connection references it; an unreferenced (orphan) instance
-			// may be replaced, treating the add as a rebuild.
-			if _, instExists := cfg.Instances[name]; instExists {
-				for n, c := range cfg.Connections {
-					if c.Instance == name {
-						return output.NewError(output.CodeConfigInvalid,
-							fmt.Sprintf("instance %q already exists and is referenced by connection %q", name, n),
-							"choose another name, or remove connection "+n+" first")
-					}
-				}
+			if err := store.CheckAdd(name); err != nil {
+				return err
 			}
 
 			rawURL := strings.TrimSpace(cli.FlagString(cmd, "url"))
@@ -135,8 +118,8 @@ func newConnAddCmd() *cobra.Command {
 				encPassword = enc
 			}
 
-			cfg.Instances[name] = Instance{URL: base}
-			cfg.Connections[name] = Connection{
+			inst := Instance{URL: base}
+			conn := Connection{
 				Instance: name,
 				Org:      org,
 				Username: username,
@@ -144,14 +127,11 @@ func newConnAddCmd() *cobra.Command {
 				Readonly: readonly,
 				Timeout:  timeout,
 			}
-			if cli.FlagBool(cmd, "set-default") || cfg.DefaultConnection == "" {
-				cfg.DefaultConnection = name
-			}
-			if err := saveConfig(cfg); err != nil {
+			if _, err := store.Add(name, inst, conn, cli.FlagBool(cmd, "set-default")); err != nil {
 				return err
 			}
 			return cli.RenderResult(cmd, &output.Result{
-				Message: fmt.Sprintf("added connection %s (%s, org %s)", name, base, cfg.Connections[name].org()),
+				Message: fmt.Sprintf("added connection %s (%s, org %s)", name, base, conn.org()),
 			}, meta(name, start, false))
 		},
 	}
@@ -289,7 +269,7 @@ func newConnRmCmd() *cobra.Command {
 				return err
 			}
 			name := args[0]
-			conn, ok := cfg.Connections[name]
+			_, ok := cfg.Connections[name]
 			if !ok {
 				return connNotFound(name)
 			}
@@ -310,27 +290,7 @@ func newConnRmCmd() *cobra.Command {
 				}
 			}
 
-			delete(cfg.Connections, name)
-			// Remove the same-named instance when no other connection
-			// references it.
-			referenced := false
-			for _, c := range cfg.Connections {
-				if c.Instance == conn.Instance {
-					referenced = true
-					break
-				}
-			}
-			if !referenced {
-				delete(cfg.Instances, conn.Instance)
-			}
-			if cfg.DefaultConnection == name {
-				cfg.DefaultConnection = ""
-				for n := range cfg.Connections {
-					cfg.DefaultConnection = n
-					break
-				}
-			}
-			if err := saveConfig(cfg); err != nil {
+			if err := cfg.remove(name); err != nil {
 				return err
 			}
 			return cli.RenderResult(cmd, &output.Result{
@@ -348,16 +308,8 @@ func newConnDefaultCmd() *cobra.Command {
 		Example: `  muxcat openobserve conn default prod`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
-			cfg, err := loadConfig()
-			if err != nil {
-				return err
-			}
 			name := args[0]
-			if _, ok := cfg.Connections[name]; !ok {
-				return connNotFound(name)
-			}
-			cfg.DefaultConnection = name
-			if err := saveConfig(cfg); err != nil {
+			if _, err := store.SetDefault(name); err != nil {
 				return err
 			}
 			return cli.RenderResult(cmd, &output.Result{

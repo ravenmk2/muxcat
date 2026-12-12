@@ -24,6 +24,7 @@ import (
 
 	"github.com/ravenmk2/muxcat/internal/cli"
 	"github.com/ravenmk2/muxcat/internal/connector"
+	"github.com/ravenmk2/muxcat/internal/connector/httpclient"
 	"github.com/ravenmk2/muxcat/internal/output"
 	"github.com/ravenmk2/muxcat/internal/secret"
 )
@@ -246,20 +247,11 @@ func (c *client) roundTrip(ctx context.Context, method, path string, body []byte
 		return nil, classifyHTTPErr(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	raw, err := httpclient.ReadBody(resp.Body)
 	if err != nil {
-		return nil, output.NewError(output.CodeQueryError, "failed to read response: "+err.Error(), "")
+		return nil, err
 	}
-	return &response{status: resp.StatusCode, headers: flattenHeaders(resp.Header), body: raw}, nil
-}
-
-// flattenHeaders joins multi-value headers per RFC 7230.
-func flattenHeaders(h http.Header) map[string]string {
-	out := make(map[string]string, len(h))
-	for k, v := range h {
-		out[k] = strings.Join(v, ", ")
-	}
-	return out
+	return &response{status: resp.StatusCode, headers: httpclient.FlattenHeaders(resp.Header), body: raw}, nil
 }
 
 // classifyHTTPErr maps transport-level errors to muxcat error codes. The
@@ -381,12 +373,4 @@ func decodeBody(raw []byte) (any, error) {
 			"response is not valid JSON: "+err.Error(), "")
 	}
 	return v, nil
-}
-
-// applyLimit truncates rows to the global --limit (0 disables truncation).
-func applyLimit(rows [][]any, limit int) ([][]any, bool) {
-	if limit > 0 && len(rows) > limit {
-		return rows[:limit], true
-	}
-	return rows, false
 }

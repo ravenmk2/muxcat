@@ -15,10 +15,10 @@ selected with --output (auto|table|plain|tsv|json) or --json (shortcut
 for --output json). auto renders table on a TTY and degrades to plain
 off-TTY. Colors are TTY-only; piped output is always clean.
 
-With --json every command emits the same envelope on stdout:
+With --json each result uses a single envelope on stdout:
 
   {
-    "ok": true,
+    "ok": false,
     "data": { ... },
     "meta": { "connector": "...", "connection": "...", "elapsed_ms": 0,
               "truncated": false },
@@ -26,11 +26,14 @@ With --json every command emits the same envelope on stdout:
   }
 
 ok is true on success (error omitted) and false on failure (data
-omitted). data shapes: a single value {"value": ...}, a table
+omitted unless partial results exist). data shapes: a single value {"value": ...}, a table
 {"columns": [...], "rows": [[...]]}, or a connector-specific object.
 meta.truncated is true when output was cut by --limit (row count) or a
 command's --max-bytes (value size). Connectors may add meta fields
 (e.g. redis reports db, and cursor in scan's single-round mode).
+
+SQL query commands also support --stream jsonl or --stream tsv in
+text mode. These write rows incrementally without an envelope.
 
 In plain/tsv modes single values print bare (no labels), tables print
 as columns; JSON envelope shape is unaffected.
@@ -49,7 +52,7 @@ to stderr with a non-zero exit code; with --json the envelope carries
   Error: <message>
   Hint: <how to fix>        (when available)
 
-With --json the failure arrives as the envelope with "ok": false and
+With --json, --output json or a JSON default, the failure arrives as the envelope with "ok": false and
 error {code, message, hint} (see: muxcat help output).
 
 Exit codes:

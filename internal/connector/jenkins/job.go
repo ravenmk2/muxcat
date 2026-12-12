@@ -70,7 +70,7 @@ func newJobLsCmd() *cobra.Command {
 			if class := cli.FlagString(cmd, "class"); class != "" {
 				rows = filterByClass(rows, class)
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  []string{"full_name", "class", "status", "last_build"},
 				Rows:     rows,

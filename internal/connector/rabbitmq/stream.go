@@ -93,7 +93,7 @@ func newStreamLsCmd() *cobra.Command {
 					megaBytes(q["memory"]), superStreamOf(str(q["name"])),
 				})
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  []string{"name", "vhost", "state", "messages", "consumers", "memory", "super"},
 				Rows:     rows,
@@ -227,7 +227,7 @@ func newStreamListCmd(what, endpoint string, columns []string, rowFn func(map[st
 			for _, item := range arr {
 				rows = append(rows, rowFn(obj(item)))
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  columns,
 				Rows:     rows,

@@ -86,7 +86,7 @@ func newPolicyLsCmd() *cobra.Command {
 					str(p["apply-to"]), numOf(p["priority"]), policyDefinition(p),
 				})
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  []string{"name", "vhost", "pattern", "apply_to", "priority", "definition"},
 				Rows:     rows,

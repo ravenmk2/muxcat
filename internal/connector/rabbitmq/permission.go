@@ -64,7 +64,7 @@ func newPermissionLsCmd() *cobra.Command {
 					str(p["configure"]), str(p["write"]), str(p["read"]),
 				})
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  []string{"user", "vhost", "configure", "write", "read"},
 				Rows:     rows,

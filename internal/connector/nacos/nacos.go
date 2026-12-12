@@ -23,6 +23,7 @@ import (
 
 	"github.com/ravenmk2/muxcat/internal/cli"
 	"github.com/ravenmk2/muxcat/internal/connector"
+	"github.com/ravenmk2/muxcat/internal/connector/httpclient"
 	"github.com/ravenmk2/muxcat/internal/output"
 	"github.com/ravenmk2/muxcat/internal/secret"
 )
@@ -278,9 +279,9 @@ func (c *client) request(ctx context.Context, method, path string, params url.Va
 		return nil, classifyHTTPErr(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	raw, err := httpclient.ReadBody(resp.Body)
 	if err != nil {
-		return nil, output.NewError(output.CodeQueryError, "failed to read response: "+err.Error(), "")
+		return nil, err
 	}
 	return &response{status: resp.StatusCode, body: raw}, nil
 }
@@ -502,14 +503,6 @@ func groupOf(cmd *cobra.Command) string {
 		return g
 	}
 	return "DEFAULT_GROUP"
-}
-
-// applyLimit truncates rows to the global --limit (0 disables truncation).
-func applyLimit(rows [][]any, limit int) ([][]any, bool) {
-	if limit > 0 && len(rows) > limit {
-		return rows[:limit], true
-	}
-	return rows, false
 }
 
 // strOf reads a string field tolerantly.

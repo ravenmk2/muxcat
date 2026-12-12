@@ -78,7 +78,7 @@ func newBindingLsCmd() *cobra.Command {
 					str(b["properties_key"]),
 				})
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  []string{"vhost", "source", "destination", "type", "routing_key", "props"},
 				Rows:     rows,

@@ -98,12 +98,8 @@ exit code stays 0 for a completed exchange.`,
 			// A completed exchange is reported (exit 0) even with partial
 			// failures; surface them on stderr in text modes only (the
 			// JSON envelope stays free of side notes).
-			if failedTotal > 0 {
-				mode, merr := output.ResolveMode(cli.FlagString(cmd, "output"),
-					cli.FlagBool(cmd, "json"), "", cli.RuntimeFrom(cmd.Context()).TTY)
-				if merr != nil || mode != output.ModeJSON {
-					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %d record(s) failed to ingest\n", failedTotal)
-				}
+			if failedTotal > 0 && !cli.JSONMode(cmd) {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %d record(s) failed to ingest\n", failedTotal)
 			}
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  cols,

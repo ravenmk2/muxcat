@@ -119,7 +119,7 @@ func newApiDocLsCmd() *cobra.Command {
 			for _, e := range entries {
 				rows = append(rows, []any{e.Method, e.Path, e.Summary})
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  []string{"method", "path", "summary"},
 				Rows:     rows,

@@ -14,7 +14,16 @@ muxcat 是一个面向基础设施后端的统一命令行客户端：以内置 
 - `config.json` 为主配置，`version` + `props` 两层；`props.defaults` 存 `output`/`color`/`timeout`/`limit` 等默认值。`config get/set` 的点路径对 config.json 隐式补 `props.` 前缀。
 - 每个 connector 各自一个 JSON 文件（如 `sqlite.json`），`version` + `instances` / `connections` / `defaultConnection` 扁平结构。
 - JSON 配置文件权限为 0600（Windows 上尽力而为），通过临时文件 + rename 原子写入，使用两空格缩进。主配置的读改写和密钥初始化共用配置目录中的 `.config.lock`，防止并发命令覆盖选择或生成多把文件密钥。
-- `muxcat config validate [file...]` 用 `go:embed` 进二进制的 JSON Schema（Draft 2020-12，`schema/` 目录）校验，无参时校验配置目录下全部已知文件。
+- 各 Connector 通过 `config.Store` 读取强类型模型。添加、删除和切换默认连接按文件独立加锁，交互完成后在锁内重读、复查、校验并原子写入。删除时如果目标连接或实例已被替换则中止，删除默认连接后按名称排序选择下一个。
+- `config set` 校验写入后的完整文档，保留大整数精度。修改密钥来源必须使用 `config key` 子命令，整体替换 `props` 也不能改变来源。
+- `muxcat config validate [file...]` 用 `go:embed` 进二进制的 JSON Schema（Draft 2020-12，`schema/` 目录）校验，无参时校验配置目录下全部已知文件。编译结果按文件类型在进程内复用。非空凭据需要符合 `enc:v1:` 的格式，实际解密由 `doctor` 验证。失败时单个 JSON envelope 同时包含校验表格和错误。
+
+## 本地检查与交互
+
+- `muxcat conn ls` 按类型和名称排序列出已配置的连接，仅输出类型、名称、实例引用、只读和默认标识。部分文件无效时返回其余结果和错误。
+- `muxcat doctor` 离线检查主密钥、文件结构、默认连接、实例引用及凭据解密。不访问远端服务。没有凭据时可以不配置密钥。
+- `muxcat connector describe <connector> --json` 提供叶子命令的路径、用法、简介和本地及继承的选项描述，不读取运行时参数值。
+- `muxcat tui` 为只读终端浏览器，可查看本地连接和命令选项。非交互或 JSON 模式下直接返回错误。
 
 ## 安全
 
@@ -30,6 +39,7 @@ muxcat 是一个面向基础设施后端的统一命令行客户端：以内置 
 - 已有凭据使用系统 keyring、配置尚无来源字段的用户，可运行 `muxcat config key init --source=keyring` 复用原条目。
 - `muxcat config key unset-source` 仅删除来源字段，可重复执行。切换前先撤销，再初始化目标来源。原文件或 keyring 条目可在重选时复用。已有密文始终需要原来的 32 字节密钥，撤销和重选都不会重新加密凭据。
 - `muxcat config key status --json` 的 `data.initialized` 表示是否已显式选择来源，`source` 表示本次解析到的来源。状态只包含已检查的信息。直接使用环境变量时可见 `initialized: false`、`source: "env"`、`env_set: true`、`env_valid: true`。文件和 keyring 的诊断字段分别为 `file_exists` / `file_valid` 和 `keychain_available` / `keychain_has_key`。来源不可用时，失败 envelope 可携带已检查的状态。
+- `muxcat config key rotate --out <新目录>` 先读取和复查源配置，在内存中使用新生成的 32 字节密钥逐条重加密并解密校验。父目录必须存在，目标必须不存在。目标使用 file 来源，写入独立的 key、已注册 Connector 的配置及 config.json，不复制外部引用文件、锁或其他文件。原始配置、密钥及当前来源都保持不变。仅在导出成功后将 `MUXCAT_HOME` 指向新目录。回退时恢复原目录和原密钥来源。导出期间避免并发修改配置，中断后的不完整目录不能启用。
 - 秘密加密：AES-256-GCM，随机 nonce，密文为 `enc:v1:` + base64(nonce|ciphertext)。秘密在内存中用 `[]byte` 持有。
 - `--password` 类明文凭据参数保留但应 stderr 警告（后续 connector 适用；sqlite 无密码字段）。
 
@@ -37,13 +47,17 @@ muxcat 是一个面向基础设施后端的统一命令行客户端：以内置 
 
 - Envelope 固定形状：
   `{ok, data, meta:{connector, connection, elapsed_ms, truncated}, error:{code, message, hint?}}`。
-  顶层字段恒定——`data`/`error` 缺省时输出 `null` 而非省略；`hint` 可选；query 类命令的 data 为 `columns`（带 type）+ `rows` 二维数组 + `row_count` + `rows_affected`（查询路径为 `0`，DML 路径为影响行数）。
+  成功时省略 `error`，没有数据时省略 `data`，部分失败时两者可同时出现；`hint` 可选；query 类命令的 data 为 `columns`（带 type）+ `rows` 二维数组 + `row_count` + `rows_affected`（查询路径为 `0`，DML 路径为影响行数）。
 - 输出模式：`--output auto|table|plain|tsv|json`，`--json` 为快捷方式且优先于一切；解析优先级 flag > `props.defaults.output` > auto；auto 时 TTY→table、非 TTY→plain。
 - 裸值渲染：`Result.Value` 为单键 map 且标记 `Bare` 时，文本模式（plain/tsv/table）只输出值本身、不带 `key:` 标签（如 `redis get` 直接输出值），nil 值输出空行；JSON envelope 不受影响。
 - 单元格格式化：文本模式（table/plain/tsv）经 `Result.CellStyle` 格式化单元格——这是 connector 的可选声明（opt-in）；未声明（nil）时为 legacy 默认：nil → 空串、`[]byte` → string、其余 `fmt.Sprint`、无类别着色。声明后按配置渲染：`NullText`（如 `NULL`）、`BinaryHex`（二进制类型列的 `[]byte` → `0x` 大写 hex，类型取自 `Result.ColumnTypes` 的 `DatabaseTypeName()`）、`DateLayout`/`TimeLayout`（`time.Time` 布局）、`Palette`（按类别着色）。table 模式总宽超过终端宽度时从最宽列压缩单元格（`…` 尾缀，列下限保护），plain/tsv/json 不截断。
 - 降级：stdin/stdout 任一为管道视为非 TTY，auto 降级 plain 且**全局禁止交互**（缺必填参数直接报 `MISSING_ARGUMENT`，绝不等待输入）。
 - 颜色：`props.defaults.color`（auto|always|never）+ `--no-color` + `NO_COLOR` 环境变量共同决定；非 TTY 强制无色。真彩色靠 lipgloss/termenv 自动检测，不加独立配置。颜色开启时，文本模式下 `Result.Syntax` 指定的 chroma lexer 会对输出做语法高亮（如 redis get 的 JSON 值）。
 - degraded result（携带部分数据的失败）：命令可产出部分结果仍以错误结束（如 `etcd endpoint status` 部分 endpoint 失败）。实现：`cli.RenderPartial` —— 文本模式先正常渲染部分结果到 stdout、再返回错误由 stderr 输出 `Error:`/`Hint:`；JSON 模式不渲染，把 `Result.Payload()` 挂到 `*output.Error.Data`，root 的 exitError 将其写入 failure envelope 的 `data`（ok:false + data + error）。
+
+- 命令执行前解析输出模式及全局限制，拒绝负数 `--limit` 和非正 `--timeout`。失败和成功共用输出模式，部分失败保留 `meta`。命令执行期间复用本次读取的默认值，修改输出默认值后按新值渲染。
+- MySQL、Postgres 和 SQLite 的 `query` 共享结果扫描及 DML 输出。对有结果集的语句，可选 `--stream jsonl`（每行一个数组，按原列序保留同名列）或 `--stream tsv`（含表头，特殊字符按带引号的制表分隔格式转义）。流式输出遵循 `--limit`，没有 envelope，错误时可能已有部分输出。JSON 默认模式可显式用 `--output plain` 覆盖。
+- Elasticsearch、OpenObserve、RabbitMQ、Jenkins、EMQX、Nacos 的 HTTP 响应体上限为 64 MiB。超限返回 `QUERY_ERROR`，不返回截断内容。涉及写入的请求需先核对服务端结果再决定是否重试。
 
 ## 退出码与错误码
 
@@ -60,7 +74,7 @@ muxcat 是一个面向基础设施后端的统一命令行客户端：以内置 
 
 错误码枚举：`MISSING_ARGUMENT`、`CONN_NOT_FOUND`、`CONFIG_INVALID`、`KEY_UNAVAILABLE`、`CONNECT_FAILED`、`AUTH_FAILED`、`TIMEOUT`、`QUERY_ERROR`、`READONLY_VIOLATION`、`UNSUPPORTED_OPERATION`、`CONNECTOR_UNKNOWN`、`UPGRADE_FAILED`。
 
-命令返回结构化 `*output.Error`，root 统一渲染（`--json` 时 envelope 到 stdout，否则 stderr 输出 `Error:`/`Hint:` 行，TTY 下标签高亮——Error 红色加粗、Hint 蓝色，消息体不染色）并按错误码映射退出码。映射规则：缺参/用法类 → 2；连接类（含 `TIMEOUT`）→ 3；认证类 → 4；执行类（`QUERY_ERROR`、`READONLY_VIOLATION`、`UPGRADE_FAILED`）→ 5；其余 → 1。
+命令返回结构化 `*output.Error`，root 统一渲染（JSON 模式时 envelope 到 stdout，否则 stderr 输出 `Error:`/`Hint:` 行，TTY 下标签高亮——Error 红色加粗、Hint 蓝色，消息体不染色）并按错误码映射退出码。映射规则：缺参/用法类 → 2；连接类（含 `TIMEOUT`）→ 3；认证类 → 4；执行类（`QUERY_ERROR`、`READONLY_VIOLATION`、`UPGRADE_FAILED`）→ 5；其余 → 1。
 
 ## 工程约定
 
@@ -92,6 +106,8 @@ muxcat/
 │   ├── output/            # Renderer（json/tsv/table/plain）、envelope、TTY/颜色决策、退出码与错误码
 │   ├── upgrade/           # 自更新：GitHub release 查询、带重试下载、checksum 校验、自替换（见 docs/upgrade.md）
 │   └── connector/
+│       ├── sqlutil/       # SQL 输入、扫描与流式输出
+│       ├── httpclient/    # 限长读取和响应头处理
 │       ├── registry.go    # connector 注册表
 │       ├── amqp/          # AMQP connector（0.9.1 + 1.0 双协议，见 docs/connectors/amqp.md）
 │       ├── elasticsearch/ # Elasticsearch connector（见 docs/connectors/elasticsearch.md）

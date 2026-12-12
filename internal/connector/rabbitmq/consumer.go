@@ -58,7 +58,7 @@ func newConsumerLsCmd() *cobra.Command {
 					numOf(cn["prefetch_count"]), boolOf(cn["active"]),
 				})
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  []string{"queue", "vhost", "channel", "consumer_tag", "ack_required", "prefetch", "active"},
 				Rows:     rows,

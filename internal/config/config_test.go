@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -146,7 +147,7 @@ func TestParseValue(t *testing.T) {
 		want any
 	}{
 		{"10s", "10s"},
-		{"42", float64(42)},
+		{"42", json.Number("42")},
 		{"true", true},
 		{"null", nil},
 		{`"quoted"`, "quoted"},

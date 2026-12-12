@@ -53,26 +53,9 @@ func newConnAddCmd() *cobra.Command {
   muxcat mongodb conn add rs --uri "mongodb://app:s3cret@db.example.com:27018/shop?replicaSet=rs0&tls=true"`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
-			cfg, err := loadConfig()
-			if err != nil {
-				return err
-			}
 			name := args[0]
-			if _, exists := cfg.Connections[name]; exists {
-				return output.NewError(output.CodeConfigInvalid,
-					"connection already exists: "+name, "remove it first with muxcat mongodb conn rm "+name)
-			}
-			// Refuse to overwrite a same-named instance while another
-			// connection references it; an unreferenced (orphan) instance
-			// may be replaced, treating the add as a rebuild.
-			if _, instExists := cfg.Instances[name]; instExists {
-				for n, c := range cfg.Connections {
-					if c.Instance == name {
-						return output.NewError(output.CodeConfigInvalid,
-							fmt.Sprintf("instance %q already exists and is referenced by connection %q", name, n),
-							"choose another name, or remove connection "+n+" first")
-					}
-				}
+			if err := store.CheckAdd(name); err != nil {
+				return err
 			}
 
 			host := strings.TrimSpace(cli.FlagString(cmd, "host"))
@@ -187,12 +170,12 @@ func newConnAddCmd() *cobra.Command {
 			}
 
 			hostPort := net.JoinHostPort(host, strconv.Itoa(port))
-			cfg.Instances[name] = Instance{
+			inst := Instance{
 				Hosts:      []string{hostPort},
 				TLS:        tlsOn,
 				ReplicaSet: replicaSet,
 			}
-			cfg.Connections[name] = Connection{
+			conn := Connection{
 				Instance:   name,
 				Username:   username,
 				Password:   encPassword,
@@ -201,10 +184,7 @@ func newConnAddCmd() *cobra.Command {
 				Readonly:   readonly,
 				Timeout:    timeout,
 			}
-			if cli.FlagBool(cmd, "set-default") || cfg.DefaultConnection == "" {
-				cfg.DefaultConnection = name
-			}
-			if err := saveConfig(cfg); err != nil {
+			if _, err := store.Add(name, inst, conn, cli.FlagBool(cmd, "set-default")); err != nil {
 				return err
 			}
 			return cli.RenderResult(cmd, &output.Result{
@@ -379,7 +359,7 @@ func newConnRmCmd() *cobra.Command {
 				return err
 			}
 			name := args[0]
-			conn, ok := cfg.Connections[name]
+			_, ok := cfg.Connections[name]
 			if !ok {
 				return connNotFound(name)
 			}
@@ -387,27 +367,7 @@ func newConnRmCmd() *cobra.Command {
 				return err
 			}
 
-			delete(cfg.Connections, name)
-			// Remove the same-named instance when no other connection
-			// references it.
-			referenced := false
-			for _, c := range cfg.Connections {
-				if c.Instance == conn.Instance {
-					referenced = true
-					break
-				}
-			}
-			if !referenced {
-				delete(cfg.Instances, conn.Instance)
-			}
-			if cfg.DefaultConnection == name {
-				cfg.DefaultConnection = ""
-				for n := range cfg.Connections {
-					cfg.DefaultConnection = n
-					break
-				}
-			}
-			if err := saveConfig(cfg); err != nil {
+			if err := cfg.remove(name); err != nil {
 				return err
 			}
 			return cli.RenderResult(cmd, &output.Result{
@@ -425,16 +385,8 @@ func newConnDefaultCmd() *cobra.Command {
 		Example: `  muxcat mongodb conn default prod`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
-			cfg, err := loadConfig()
-			if err != nil {
-				return err
-			}
 			name := args[0]
-			if _, ok := cfg.Connections[name]; !ok {
-				return connNotFound(name)
-			}
-			cfg.DefaultConnection = name
-			if err := saveConfig(cfg); err != nil {
+			if _, err := store.SetDefault(name); err != nil {
 				return err
 			}
 			return cli.RenderResult(cmd, &output.Result{

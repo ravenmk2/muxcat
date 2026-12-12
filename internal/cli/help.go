@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"os"
 	"regexp"
 	"strings"
@@ -59,8 +60,10 @@ func helpColor(cmd *cobra.Command) bool {
 	if root == nil {
 		root = cmd
 	}
-	defColor := loadDefaults().color
-	return output.ResolveColor(defColor, FlagBool(root, "no-color"), helpTTY())
+	if !helpTTY() {
+		return false
+	}
+	return output.ResolveColor(commandDefaults(root).color, FlagBool(root, "no-color"), true)
 }
 
 // helpTTY reports whether the process runs on a TTY (stdin and stdout are
@@ -72,13 +75,9 @@ func helpTTY() bool {
 	return isatty.IsTerminal(os.Stdin.Fd()) && isatty.IsTerminal(os.Stdout.Fd())
 }
 
-// registerHelpTemplate installs the colored usage template on root
-// (inherited by all subcommands; cobra's default help template renders the
-// usage string through it). The color decision is made per template
-// function call at render time, so flags like --no-color are honored even
-// though they parse after init. With color off every style function is the
-// identity, keeping the output byte-identical to cobra's default.
-func registerHelpTemplate(root *cobra.Command) {
+// Cobra's template function table is process-global. Register once before
+// any concurrent command construction or rendering.
+func init() {
 	cobra.AddTemplateFunc("styleHeader", func(cmd *cobra.Command, s string) string {
 		if !helpColor(cmd) {
 			return s
@@ -97,7 +96,28 @@ func registerHelpTemplate(root *cobra.Command) {
 		}
 		return newHelpTheme(lipgloss.DefaultRenderer()).flags(s)
 	})
+}
+
+func registerHelpTemplate(root *cobra.Command) {
 	root.SetUsageTemplate(usageTemplate)
+	original := root.HelpFunc()
+	root.SetHelpFunc(func(cmd *cobra.Command, args []string) {
+		if !helpTTY() {
+			original(cmd, args)
+			return
+		}
+		old := root.Context()
+		defer root.SetContext(old)
+		defs := commandDefaults(cmd)
+		ctx := cmd.Context()
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		rt := *RuntimeFrom(ctx)
+		rt.defaults = &defs
+		root.SetContext(WithRuntime(ctx, &rt))
+		original(cmd, args)
+	})
 }
 
 // usageTemplate is cobra v1.10's defaultUsageTemplate with style hooks

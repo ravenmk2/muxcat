@@ -42,3 +42,43 @@ and read the same output.
 
 Design baselines, not hard limits — see `docs/connectors/` for
 per-connector compatibility notes.
+
+## Inspect local configuration
+
+```sh
+muxcat conn ls --json
+muxcat doctor --json
+muxcat connector describe redis --json
+muxcat tui
+```
+
+The connection list omits endpoints and credentials. Doctor checks local
+references and credential decryption offline. The interactive browser
+shows connections and command flags without running backend commands.
+
+## Stream query results
+
+MySQL, Postgres and SQLite support incremental output for result sets.
+
+```sh
+muxcat sqlite query "SELECT id, name FROM users" --stream jsonl --limit 0
+muxcat postgres query "SELECT id FROM users" --stream tsv
+```
+
+JSONL writes an array per row in column order. TSV includes column names
+and quotes fields when needed. Both respect the row limit, with zero
+disabling it. Streams have no envelope and can be incomplete on failure.
+Check the exit code. Use `--output plain` to override a JSON default.
+
+## Rotate stored credentials
+
+Run `muxcat config key rotate --out ./muxcat-new` with the original master
+key available. The destination must be new and its parent must exist.
+The command verifies each re-encrypted credential and exports registered
+connector documents and global settings under a new file-backed key.
+Keep both directories private. Referenced files such as certificates and
+databases remain in place.
+
+After a successful export, set `MUXCAT_HOME` to the new directory and run
+`muxcat doctor`. Restore the prior setting and original key source to roll
+back. Avoid editing connections during export.

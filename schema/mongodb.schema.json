@@ -36,7 +36,7 @@
       "properties": {
         "instance": { "type": "string", "minLength": 1 },
         "username": { "type": "string" },
-        "password": { "type": "string" },
+        "password": { "$ref": "connector-common.schema.json#/$defs/credential" },
         "authSource": { "type": "string" },
         "database": { "type": "string" },
         "readonly": { "type": "boolean" },

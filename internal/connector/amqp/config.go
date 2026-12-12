@@ -1,7 +1,6 @@
 package amqp
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/url"
 	"strings"
@@ -50,64 +49,22 @@ type Connection struct {
 }
 
 // Config is the amqp.json model.
-type Config struct {
-	Version           int                   `json:"version"`
-	Instances         map[string]Instance   `json:"instances,omitempty"`
-	Connections       map[string]Connection `json:"connections,omitempty"`
-	DefaultConnection string                `json:"defaultConnection,omitempty"`
+type Config config.Connector[Instance, Connection]
+
+var store = config.Store[Instance, Connection]{
+	File:             FileName,
+	InstanceOf:       func(c Connection) string { return c.Instance },
+	NotFound:         connNotFound,
+	ValidateInstance: func(i Instance) *output.Error { return validateProtocol(i.Protocol) },
 }
 
-// loadConfig reads amqp.json; a missing file yields an empty config.
 func loadConfig() (*Config, error) {
-	doc, err := config.Load(FileName)
-	if err != nil {
-		return nil, err
-	}
-	return docToConfig(doc)
+	cfg, err := store.Load()
+	return (*Config)(cfg), err
 }
 
-func docToConfig(doc config.Doc) (*Config, error) {
-	raw, err := json.Marshal(doc)
-	if err != nil {
-		return nil, err
-	}
-	var c Config
-	if err := json.Unmarshal(raw, &c); err != nil {
-		return nil, output.NewError(output.CodeConfigInvalid, FileName+" has invalid structure: "+err.Error(), "")
-	}
-	for name, inst := range c.Instances {
-		if err := validateProtocol(inst.Protocol); err != nil {
-			return nil, output.NewError(output.CodeConfigInvalid,
-				fmt.Sprintf("instance %q: %s", name, err.Message), err.Hint)
-		}
-	}
-	if c.Instances == nil {
-		c.Instances = map[string]Instance{}
-	}
-	if c.Connections == nil {
-		c.Connections = map[string]Connection{}
-	}
-	return &c, nil
-}
-
-func configToDoc(c *Config) (config.Doc, error) {
-	raw, err := json.Marshal(c)
-	if err != nil {
-		return nil, err
-	}
-	var doc config.Doc
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, err
-	}
-	return doc, nil
-}
-
-func saveConfig(c *Config) error {
-	doc, err := configToDoc(c)
-	if err != nil {
-		return err
-	}
-	return config.Save(FileName, doc)
+func (cfg *Config) remove(name string) error {
+	return store.Remove(name, (*config.Connector[Instance, Connection])(cfg))
 }
 
 // validateProtocol enforces the strict protocol enum ("" defaults to 1.0).
@@ -163,7 +120,7 @@ func normalizeURL(raw string) (string, error) {
 	}
 	if u.Host == "" || (u.Scheme != "amqp" && u.Scheme != "amqps") {
 		return "", output.NewError(output.CodeConfigInvalid,
-			"invalid url: "+raw, "example: amqp://127.0.0.1:5672 or amqps://broker.example.com:5671")
+			"invalid url", "example: amqp://127.0.0.1:5672 or amqps://broker.example.com:5671")
 	}
 	if u.User != nil {
 		return "", output.NewError(output.CodeConfigInvalid,

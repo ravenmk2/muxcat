@@ -164,7 +164,7 @@ func newConfigLsCmd() *cobra.Command {
 			for _, it := range page.Items {
 				rows = append(rows, []any{it.DataID, it.Group, it.Type})
 			}
-			rows, truncated := applyLimit(rows, limit)
+			rows, truncated := output.ApplyLimit(rows, limit)
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:   []string{"dataId", "group", "type"},
 				Rows:      rows,

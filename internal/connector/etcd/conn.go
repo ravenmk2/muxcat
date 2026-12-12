@@ -51,26 +51,9 @@ func newConnAddCmd() *cobra.Command {
   muxcat etcd conn add ro --endpoints 127.0.0.1:2379 --username alice --password s3cret --readonly`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
-			cfg, err := loadConfig()
-			if err != nil {
-				return err
-			}
 			name := args[0]
-			if _, exists := cfg.Connections[name]; exists {
-				return output.NewError(output.CodeConfigInvalid,
-					"connection already exists: "+name, "remove it first with muxcat etcd conn rm "+name)
-			}
-			// Refuse to overwrite a same-named instance while another
-			// connection references it; an unreferenced (orphan) instance
-			// may be replaced, treating the add as a rebuild.
-			if _, instExists := cfg.Instances[name]; instExists {
-				for n, c := range cfg.Connections {
-					if c.Instance == name {
-						return output.NewError(output.CodeConfigInvalid,
-							fmt.Sprintf("instance %q already exists and is referenced by connection %q", name, n),
-							"choose another name, or remove connection "+n+" first")
-					}
-				}
+			if err := store.CheckAdd(name); err != nil {
+				return err
 			}
 
 			endpointsFlag := strings.TrimSpace(cli.FlagString(cmd, "endpoints"))
@@ -144,7 +127,7 @@ func newConnAddCmd() *cobra.Command {
 				encPassword = enc
 			}
 
-			cfg.Instances[name] = Instance{
+			inst := Instance{
 				Endpoints: endpoints,
 				TLS:       tlsOn,
 				CACert:    cacert,
@@ -159,16 +142,13 @@ func newConnAddCmd() *cobra.Command {
 				AllowDangerous: cli.FlagBool(cmd, "allow-dangerous"),
 				Timeout:        timeout,
 			}
-			cfg.Connections[name] = conn
-			if cli.FlagBool(cmd, "set-default") || cfg.DefaultConnection == "" {
-				cfg.DefaultConnection = name
-			}
-			if err := saveConfig(cfg); err != nil {
+			cfg, err := store.Add(name, inst, conn, cli.FlagBool(cmd, "set-default"))
+			if err != nil {
 				return err
 			}
 			return cli.RenderResult(cmd, &output.Result{
 				Message: fmt.Sprintf("added connection %s (%s)", name, endpointsText(cfg.Instances[name])),
-			}, meta(cfg, conn, name, start, false))
+			}, meta((*Config)(cfg), conn, name, start, false))
 		},
 	}
 	c.Flags().String("endpoints", "", "comma-separated endpoint list (host:port[,host:port...])")
@@ -332,27 +312,7 @@ func newConnRmCmd() *cobra.Command {
 				}
 			}
 
-			delete(cfg.Connections, name)
-			// Remove the same-named instance when no other connection
-			// references it.
-			referenced := false
-			for _, c := range cfg.Connections {
-				if c.Instance == conn.Instance {
-					referenced = true
-					break
-				}
-			}
-			if !referenced {
-				delete(cfg.Instances, conn.Instance)
-			}
-			if cfg.DefaultConnection == name {
-				cfg.DefaultConnection = ""
-				for n := range cfg.Connections {
-					cfg.DefaultConnection = n
-					break
-				}
-			}
-			if err := saveConfig(cfg); err != nil {
+			if err := cfg.remove(name); err != nil {
 				return err
 			}
 			return cli.RenderResult(cmd, &output.Result{
@@ -370,21 +330,14 @@ func newConnDefaultCmd() *cobra.Command {
 		Example: `  muxcat etcd conn default prod`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
-			cfg, err := loadConfig()
-			if err != nil {
-				return err
-			}
 			name := args[0]
-			if _, ok := cfg.Connections[name]; !ok {
-				return connNotFound(name)
-			}
-			cfg.DefaultConnection = name
-			if err := saveConfig(cfg); err != nil {
+			cfg, err := store.SetDefault(name)
+			if err != nil {
 				return err
 			}
 			return cli.RenderResult(cmd, &output.Result{
 				Message: "default connection set to " + name,
-			}, meta(cfg, cfg.Connections[name], name, start, false))
+			}, meta((*Config)(cfg), cfg.Connections[name], name, start, false))
 		},
 	}
 }

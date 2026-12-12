@@ -45,6 +45,7 @@ type Error struct {
 	Message string
 	Hint    string
 	Data    any
+	Meta    Meta `json:"-"`
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -127,6 +128,7 @@ func Success(data any, meta Meta) Envelope {
 func Failure(e *Error, meta Meta) Envelope {
 	return Envelope{
 		OK:    false,
+		Data:  e.Data,
 		Meta:  meta,
 		Error: &ErrorBody{Code: e.Code, Message: e.Message, Hint: e.Hint},
 	}

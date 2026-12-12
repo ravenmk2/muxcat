@@ -568,3 +568,11 @@ func TestErrorNoCredentialLeak(t *testing.T) {
 		t.Fatalf("output leaks the password:\nstdout: %s\nstderr: %s", stdout, stderr)
 	}
 }
+
+func saveConfig(cfg *Config) error {
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(os.Getenv("MUXCAT_HOME"), FileName), data, 0o600)
+}

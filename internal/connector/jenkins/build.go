@@ -77,7 +77,7 @@ func newBuildLsCmd() *cobra.Command {
 					}
 				}
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  []string{"number", "result", "timestamp", "duration", "url"},
 				Rows:     rows,
@@ -306,13 +306,15 @@ end.`,
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), wt)
 			defer cancel()
-			jsonMode := cli.FlagBool(cmd, "json") || strings.EqualFold(cli.FlagString(cmd, "output"), "json")
+			jsonMode := cli.JSONMode(cmd)
 			w := cmd.OutOrStdout()
 			if !jsonMode {
 				_, _ = fmt.Fprintln(w, out)
 			}
 			var whole strings.Builder
-			whole.WriteString(text)
+			if jsonMode {
+				whole.WriteString(text)
+			}
 			offset := size
 			for more {
 				if err := sleepCtx(ctx, logPollInterval); err != nil {
@@ -328,8 +330,9 @@ end.`,
 				if newSize > offset {
 					offset = newSize
 				}
-				whole.WriteString(chunk)
-				if !jsonMode && chunk != "" {
+				if jsonMode {
+					whole.WriteString(chunk)
+				} else if chunk != "" {
 					_, _ = fmt.Fprint(w, chunk)
 				}
 				more = m

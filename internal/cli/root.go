@@ -24,6 +24,7 @@ type Runtime struct {
 	// Interactive indicates interactive prompts are allowed; globally
 	// disabled when not on a TTY.
 	Interactive bool
+	defaults    *defaults
 }
 
 type runtimeKey struct{}
@@ -36,6 +37,9 @@ func WithRuntime(ctx context.Context, rt *Runtime) context.Context {
 // RuntimeFrom extracts the runtime environment; when absent it returns a
 // safe non-TTY default.
 func RuntimeFrom(ctx context.Context) *Runtime {
+	if ctx == nil {
+		return &Runtime{}
+	}
 	if rt, ok := ctx.Value(runtimeKey{}).(*Runtime); ok {
 		return rt
 	}
@@ -60,6 +64,9 @@ Getting started (three steps):
   2. Run commands:      muxcat redis get mykey
   3. Pick another conn: muxcat redis get mykey -c other
 
+Inspect local connections with muxcat conn ls or muxcat tui.
+Run muxcat doctor for offline configuration and credential checks.
+
 Every level explains itself: muxcat <connector> --help,
 muxcat <connector> <command> --help. Global contracts:
   muxcat help output   envelope shape, output modes, meta fields
@@ -67,9 +74,20 @@ muxcat <connector> <command> --help. Global contracts:
 		Version:       version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
-		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 			tty := isatty.IsTerminal(os.Stdin.Fd()) && isatty.IsTerminal(os.Stdout.Fd())
-			cmd.SetContext(WithRuntime(cmd.Context(), &Runtime{TTY: tty, Interactive: tty}))
+			defs := loadDefaults()
+			cmd.SetContext(WithRuntime(cmd.Context(), &Runtime{TTY: tty, Interactive: tty, defaults: &defs}))
+			if _, err := resolveMode(cmd, defs); err != nil {
+				return err
+			}
+			if n, err := cmd.Flags().GetInt("limit"); err == nil && n < 0 {
+				return output.NewError(output.CodeConfigInvalid, "--limit must be non-negative", "use 0 for unlimited rows")
+			}
+			if d, err := cmd.Flags().GetDuration("timeout"); err == nil && d <= 0 {
+				return output.NewError(output.CodeConfigInvalid, "--timeout must be positive", "examples: 5s, 1m")
+			}
+			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
@@ -80,13 +98,13 @@ muxcat <connector> <command> --help. Global contracts:
 	pf.StringP("conn", "c", "", "connection name (a connection of a connector instance)")
 	pf.String("output", "auto", "output mode: auto|table|plain|tsv|json")
 	pf.Bool("json", false, "shortcut for --output json; takes precedence over --output")
-	pf.Duration("timeout", DefaultTimeout, "command timeout")
-	pf.Int("limit", DefaultLimit, "maximum number of rows returned by queries")
+	pf.Duration("timeout", DefaultTimeout, "positive command timeout")
+	pf.Int("limit", DefaultLimit, "maximum number of rows returned by queries (0 disables the cap)")
 	pf.Bool("yes", false, "skip confirmation prompts and assume yes")
 	pf.Bool("no-color", false, "disable colored output")
 
 	root.AddCommand(newConfigCmd())
-	root.AddCommand(newConnectorCmd())
+	root.AddCommand(newConnectorCmd(), newConnCmd(), newDoctorCmd(), newTUICmd())
 	root.AddCommand(newUpgradeCmd(version))
 	root.AddCommand(newHelpTopics()...)
 	for _, c := range connector.Commands() {
@@ -103,25 +121,23 @@ muxcat <connector> <command> --help. Global contracts:
 // codes by error code.
 func Execute(version string) int {
 	root := NewRoot(version)
-	if err := root.Execute(); err != nil {
-		return exitError(root, err)
+	if cmd, err := root.ExecuteC(); err != nil {
+		return exitError(cmd, err)
 	}
 	return output.ExitOK
 }
 
-func exitError(root *cobra.Command, err error) int {
+func exitError(cmd *cobra.Command, err error) int {
 	e := output.ToError(err)
-	jsonOut, _ := root.PersistentFlags().GetBool("json")
-	if jsonOut {
-		env := output.Failure(e, output.Meta{})
-		if e.Data != nil {
-			env.Data = e.Data
-		}
-		_ = output.WriteEnvelope(os.Stdout, env)
+	defs := commandDefaults(cmd)
+	mode, _ := resolveMode(cmd, defs)
+	if mode == output.ModeJSON {
+		env := output.Failure(e, e.Meta)
+		_ = output.WriteEnvelope(cmd.OutOrStdout(), env)
 	} else {
-		noColor, _ := root.PersistentFlags().GetBool("no-color")
-		color := output.ResolveColor(loadDefaults().color, noColor, isatty.IsTerminal(os.Stderr.Fd()))
-		renderError(os.Stderr, e, color)
+		noColor, _ := cmd.Root().PersistentFlags().GetBool("no-color")
+		color := output.ResolveColor(defs.color, noColor, isatty.IsTerminal(os.Stderr.Fd()))
+		renderError(cmd.ErrOrStderr(), e, color)
 	}
 	return output.ExitCode(e)
 }

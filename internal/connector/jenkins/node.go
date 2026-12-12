@@ -61,7 +61,7 @@ func newNodeLsCmd() *cobra.Command {
 					}
 				}
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  []string{"name", "status", "idle", "executors", "description"},
 				Rows:     rows,

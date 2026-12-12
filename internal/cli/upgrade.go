@@ -89,7 +89,7 @@ func newUpgradeCmd(version string) *cobra.Command {
 					"invalid --attempts value: must be at least 1", "")
 			}
 
-			color := output.ResolveColor(loadDefaults().color, FlagBool(cmd, "no-color"), rt.TTY)
+			color := output.ResolveColor(commandDefaults(cmd).color, FlagBool(cmd, "no-color"), rt.TTY)
 			fancy := rt.TTY && mode == output.ModeTable
 			theme := newUpgradeTheme(color)
 			out := cmd.OutOrStdout()

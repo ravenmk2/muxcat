@@ -53,7 +53,7 @@ func newFeatureFlagsLsCmd() *cobra.Command {
 					str(f["provided_by"]), str(f["desc"]),
 				})
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  []string{"name", "state", "stability", "provided_by", "description"},
 				Rows:     rows,
@@ -114,7 +114,7 @@ func newDeprecatedFeaturesLsCmd(what, suffix string) *cobra.Command {
 				}
 				rows = append(rows, []any{str(d["name"]), state, str(d["desc"])})
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  []string{"name", "state", "desc"},
 				Rows:     rows,

@@ -39,7 +39,7 @@ MySQL connector（MySQL 5.7+ / 8.x），基于纯 Go 驱动 `github.com/go-sql-d
 | `mysql conn rm <name> [--yes]` | 删除连接；非 TTY 必须 `--yes`，TTY 弹确认 |
 | `mysql conn default <name>` | 设为默认连接 |
 | `mysql conn test <name>` | PING + `SELECT VERSION()`，返回 `{ok, latency_ms, version}` |
-| `mysql query ["SQL"] [--db 库] [--file 路径] [--limit N]` | 执行 SQL |
+| `mysql query ["SQL"] [--db 库] [--file 路径] [--limit N] [--stream jsonl\|tsv]` | 执行 SQL |
 | `mysql execute ["SQL"] [--db 库] [--file 路径]` | 显式执行：任意语句无条件走 Exec，只报 `rows_affected`（结果集丢弃）；readonly 连接一律拒绝 |
 | `mysql tables [--db 库]` | 列出当前库的表与视图（`information_schema.TABLES`） |
 | `mysql schema [--db 库] [table]` | 无参输出所有 BASE TABLE 的 DDL，有参输出单表 DDL（`SHOW CREATE TABLE`）；表不存在报 `QUERY_ERROR` |
@@ -63,6 +63,10 @@ MySQL connector（MySQL 5.7+ / 8.x），基于纯 Go 驱动 `github.com/go-sql-d
 4. 位置参数与 `--file` 同时出现 → `MISSING_ARGUMENT`
 
 文件/stdin 读到的文本与内联 SQL 走同一条分流路径。**单语句限制**：`multiStatements` 未启用，多语句脚本由服务端报错（通常是 1064 语法错误）并归类 `QUERY_ERROR`。
+
+### query 流式输出
+
+结果集可用 `--stream jsonl` 按列序逐行输出数组，或用 `--stream tsv` 输出表头及逐行数据，含特殊字符的字段使用引号转义。两者都遵循 `--limit`，不缓存完整结果，不输出 envelope。需要完整导出时指定 `--limit 0`，并检查退出码，执行失败时可能已经输出部分行。JSON 默认模式可用 `--output plain` 覆盖。详见 [统一输出契约](../architecture.md#输出契约)。
 
 ### query 的 data 形状
 

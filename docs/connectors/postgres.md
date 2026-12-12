@@ -39,7 +39,7 @@ PostgreSQL connector（PG 12+，已在 16 / 17 / 18 实测），基于纯 Go 驱
 | `postgres conn rm <name> [--yes]` | 删除连接；非 TTY 必须 `--yes`，TTY 弹确认 |
 | `postgres conn default <name>` | 设为默认连接 |
 | `postgres conn test <name>` | PING + `SELECT version()`，返回 `{ok, latency_ms, version}` |
-| `postgres query ["SQL"] [--db 库] [--file 路径] [--limit N]` | 执行 SQL |
+| `postgres query ["SQL"] [--db 库] [--file 路径] [--limit N] [--stream jsonl\|tsv]` | 执行 SQL |
 | `postgres execute ["SQL"] [--db 库] [--file 路径]` | 显式执行：任意语句无条件走 Exec，只报 `rows_affected`（结果集丢弃）；readonly 连接一律拒绝 |
 | `postgres databases` | 列出数据库（`pg_database`，排除 template），列 name/owner/encoding/size |
 | `postgres schemas` | 列出用户 schema（`pg_namespace`，排除 `pg_*` 与 `information_schema`） |
@@ -65,6 +65,10 @@ PostgreSQL connector（PG 12+，已在 16 / 17 / 18 实测），基于纯 Go 驱
 4. 位置参数与 `--file` 同时出现 → `MISSING_ARGUMENT`
 
 文件/stdin 读到的文本与内联 SQL 走同一条分流路径。**单语句限制**：每次调用只执行一条语句，多语句脚本由服务端报错并归类 `QUERY_ERROR`。
+
+### query 流式输出
+
+结果集可用 `--stream jsonl` 按列序逐行输出数组，或用 `--stream tsv` 输出表头及逐行数据，含特殊字符的字段使用引号转义。两者都遵循 `--limit`，不缓存完整结果，不输出 envelope。需要完整导出时指定 `--limit 0`，并检查退出码，执行失败时可能已经输出部分行。JSON 默认模式可用 `--output plain` 覆盖。详见 [统一输出契约](../architecture.md#输出契约)。
 
 ### query 的 data 形状
 

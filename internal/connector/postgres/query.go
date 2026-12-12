@@ -5,9 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
+	"github.com/ravenmk2/muxcat/internal/connector/sqlutil"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
@@ -51,50 +50,8 @@ func resolveTarget(cmd *cobra.Command) (*Config, string, Connection, error) {
 	return cfg, name, conn, nil
 }
 
-// columnInfo is an element of columns in query data.
-type columnInfo struct {
-	Name string `json:"name"`
-	Type string `json:"type"`
-}
-
-// resolveSQLInput resolves the SQL text: positional argument > --file
-// <path> > --file - (stdin) > implicit stdin when it is not a TTY.
 func resolveSQLInput(cmd *cobra.Command, args []string) (string, error) {
-	file := cli.FlagString(cmd, "file")
-	if len(args) == 1 && file != "" {
-		return "", output.NewError(output.CodeMissingArgument,
-			"SQL given both as an argument and via --file",
-			"choose one: muxcat postgres query \"SQL\" or muxcat postgres query --file <path>")
-	}
-	if len(args) == 1 {
-		return args[0], nil
-	}
-	if file != "" {
-		if file == "-" {
-			return readStdin(cmd)
-		}
-		data, err := os.ReadFile(file)
-		if err != nil {
-			return "", output.NewError(output.CodeMissingArgument,
-				"cannot read --file "+file+": "+err.Error(), "")
-		}
-		return string(data), nil
-	}
-	if stdinIsTTY() {
-		return "", output.NewError(output.CodeMissingArgument,
-			"no SQL provided",
-			"usage: muxcat postgres query \"SQL\", muxcat postgres query --file <path>, or echo \"SQL\" | muxcat postgres query")
-	}
-	return readStdin(cmd)
-}
-
-func readStdin(cmd *cobra.Command) (string, error) {
-	data, err := io.ReadAll(cmd.InOrStdin())
-	if err != nil {
-		return "", output.NewError(output.CodeMissingArgument,
-			"cannot read SQL from stdin: "+err.Error(), "")
-	}
-	return string(data), nil
+	return sqlutil.ResolveInput(cmd, args, "postgres", stdinIsTTY)
 }
 
 func newQueryCmd() *cobra.Command {
@@ -107,6 +64,8 @@ statement leading with SELECT/WITH/TABLE/VALUES/EXPLAIN/SHOW
 returns a result set; anything else runs via Exec and reports
 rows_affected.
 
+Use --stream jsonl or --stream tsv for incremental rows in text mode.
+Streams respect --limit, have no envelope, and may be partial on error.
 Result sets are capped by --limit (meta.truncated reports an early
 stop); NULL renders as NULL, bytea columns as 0x hex. On a readonly
 connection only read statements pass the client-side guard.
@@ -130,6 +89,9 @@ Multi-statement scripts are not supported.`,
 			if err := guardQuery(conn, sqlText); err != nil {
 				return err
 			}
+			if err := sqlutil.CheckStream(cmd, isQuery(sqlText)); err != nil {
+				return err
+			}
 			timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
 			if err != nil {
 				return err
@@ -150,6 +112,7 @@ Multi-statement scripts are not supported.`,
 	}
 	c.Flags().String("db", "", "override the connection's database for this invocation (reconnects to that database)")
 	c.Flags().String("file", "", "read SQL from a file (- reads from stdin)")
+	sqlutil.StreamFlag(c)
 	return c
 }
 
@@ -217,70 +180,14 @@ func runRows(cmd *cobra.Command, ctx context.Context, db *sql.DB, connName, sqlT
 	}
 	defer func() { _ = rs.Close() }()
 
-	colTypes, err := rs.ColumnTypes()
+	result, truncated, err := sqlutil.ReadRows(cmd, rs, cellStyle)
 	if err != nil {
-		return classifyErr(err, "query failed")
-	}
-	cols := make([]columnInfo, len(colTypes))
-	names := make([]string, len(colTypes))
-	for i, ct := range colTypes {
-		cols[i] = columnInfo{Name: ct.Name(), Type: ct.DatabaseTypeName()}
-		names[i] = ct.Name()
-	}
-
-	limit := cli.FlagLimit(cmd)
-	rows := make([][]any, 0)
-	truncated := false
-	for rs.Next() {
-		// Read one extra row to detect truncation.
-		if limit > 0 && len(rows) >= limit {
-			truncated = true
-			break
-		}
-		vals := make([]any, len(colTypes))
-		ptrs := make([]any, len(colTypes))
-		for i := range vals {
-			ptrs[i] = &vals[i]
-		}
-		if err := rs.Scan(ptrs...); err != nil {
-			return classifyErr(err, "failed to read results")
-		}
-		// Type-aware []byte handling: binary-typed columns (bytea) keep
-		// their raw bytes (text renderers hex them; JSON gets the hex form
-		// below), everything else converts to string.
-		for i, v := range vals {
-			if b, ok := v.([]byte); ok && !output.IsBinaryType(cols[i].Type) {
-				vals[i] = string(b)
-			}
-		}
-		rows = append(rows, vals)
-	}
-	if err := rs.Err(); err != nil {
 		return classifyErr(err, "failed to read results")
 	}
-
-	data := map[string]any{
-		"columns":       cols,
-		"rows":          output.BinaryCellsToHex(rows),
-		"row_count":     len(rows),
-		"rows_affected": 0,
+	if result == nil {
+		return nil
 	}
-	return cli.RenderResult(cmd, &output.Result{
-		Columns:     names,
-		ColumnTypes: dbTypes(cols),
-		Rows:        rows,
-		JSONData:    data,
-		CellStyle:   cellStyle,
-	}, meta(connName, start, truncated))
-}
-
-// dbTypes extracts the type names of query columns.
-func dbTypes(cols []columnInfo) []string {
-	types := make([]string, len(cols))
-	for i, c := range cols {
-		types[i] = c.Type
-	}
-	return types
+	return cli.RenderResult(cmd, result, meta(connName, start, truncated))
 }
 
 // runExec executes a non-query statement and reports rows_affected. Writes
@@ -293,16 +200,7 @@ func runExec(cmd *cobra.Command, ctx context.Context, db *sql.DB, connName, sqlT
 		return classifyErr(err, "execution failed")
 	}
 	affected, _ := res.RowsAffected()
-	data := map[string]any{
-		"columns":       []columnInfo{},
-		"rows":          [][]any{},
-		"row_count":     0,
-		"rows_affected": affected,
-	}
-	return cli.RenderResult(cmd, &output.Result{
-		Message:  "OK, rows affected: " + strconv.FormatInt(affected, 10),
-		JSONData: data,
-	}, meta(connName, start, false))
+	return cli.RenderResult(cmd, sqlutil.ExecResult(affected), meta(connName, start, false))
 }
 
 // userSchemaFilter excludes the system schemas from information_schema

@@ -50,26 +50,9 @@ func newConnAddCmd() *cobra.Command {
   muxcat mqtt conn add ws --url ws://broker.internal:8083/mqtt --readonly`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
-			cfg, err := loadConfig()
-			if err != nil {
-				return err
-			}
 			name := args[0]
-			if _, exists := cfg.Connections[name]; exists {
-				return output.NewError(output.CodeConfigInvalid,
-					"connection already exists: "+name, "remove it first with muxcat mqtt conn rm "+name)
-			}
-			// Refuse to overwrite a same-named instance while another
-			// connection references it; an unreferenced (orphan) instance
-			// may be replaced, treating the add as a rebuild.
-			if _, instExists := cfg.Instances[name]; instExists {
-				for n, c := range cfg.Connections {
-					if c.Instance == name {
-						return output.NewError(output.CodeConfigInvalid,
-							fmt.Sprintf("instance %q already exists and is referenced by connection %q", name, n),
-							"choose another name, or remove connection "+n+" first")
-					}
-				}
+			if err := store.CheckAdd(name); err != nil {
+				return err
 			}
 
 			rawURL := strings.TrimSpace(cli.FlagString(cmd, "url"))
@@ -142,8 +125,8 @@ func newConnAddCmd() *cobra.Command {
 				encPassword = enc
 			}
 
-			cfg.Instances[name] = Instance{URL: base, ProtocolVersion: protocolVersion}
-			cfg.Connections[name] = Connection{
+			inst := Instance{URL: base, ProtocolVersion: protocolVersion}
+			conn := Connection{
 				Instance:      name,
 				Username:      username,
 				Password:      encPassword,
@@ -152,10 +135,7 @@ func newConnAddCmd() *cobra.Command {
 				Timeout:       timeout,
 				TLSSkipVerify: tlsSkipVerify,
 			}
-			if cli.FlagBool(cmd, "set-default") || cfg.DefaultConnection == "" {
-				cfg.DefaultConnection = name
-			}
-			if err := saveConfig(cfg); err != nil {
+			if _, err := store.Add(name, inst, conn, cli.FlagBool(cmd, "set-default")); err != nil {
 				return err
 			}
 			return cli.RenderResult(cmd, &output.Result{
@@ -317,7 +297,7 @@ func newConnRmCmd() *cobra.Command {
 				return err
 			}
 			name := args[0]
-			conn, ok := cfg.Connections[name]
+			_, ok := cfg.Connections[name]
 			if !ok {
 				return connNotFound(name)
 			}
@@ -338,27 +318,7 @@ func newConnRmCmd() *cobra.Command {
 				}
 			}
 
-			delete(cfg.Connections, name)
-			// Remove the same-named instance when no other connection
-			// references it.
-			referenced := false
-			for _, c := range cfg.Connections {
-				if c.Instance == conn.Instance {
-					referenced = true
-					break
-				}
-			}
-			if !referenced {
-				delete(cfg.Instances, conn.Instance)
-			}
-			if cfg.DefaultConnection == name {
-				cfg.DefaultConnection = ""
-				for n := range cfg.Connections {
-					cfg.DefaultConnection = n
-					break
-				}
-			}
-			if err := saveConfig(cfg); err != nil {
+			if err := cfg.remove(name); err != nil {
 				return err
 			}
 			return cli.RenderResult(cmd, &output.Result{
@@ -376,16 +336,8 @@ func newConnDefaultCmd() *cobra.Command {
 		Example: `  muxcat mqtt conn default prod`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
-			cfg, err := loadConfig()
-			if err != nil {
-				return err
-			}
 			name := args[0]
-			if _, ok := cfg.Connections[name]; !ok {
-				return connNotFound(name)
-			}
-			cfg.DefaultConnection = name
-			if err := saveConfig(cfg); err != nil {
+			if _, err := store.SetDefault(name); err != nil {
 				return err
 			}
 			return cli.RenderResult(cmd, &output.Result{

@@ -21,6 +21,7 @@ func newConfigValidateCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "validate [file...]",
 		Short: "Validate config files against the embedded JSON Schemas",
+		Long:  "Check known files or selected paths. Stored credentials require enc:v1: format. Use muxcat doctor to verify decryption.",
 		Example: `  muxcat config validate                 # all config files in the config dir
   muxcat config validate redis.json      # specific files, matched by base name`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -52,7 +53,7 @@ func newConfigValidateCmd() *cobra.Command {
 			rows := make([][]any, 0, len(targets))
 			failures := 0
 			for _, t := range targets {
-				data, err := os.ReadFile(t.path)
+				data, err := config.ReadFile(t.path)
 				if err != nil {
 					if errors.Is(err, os.ErrNotExist) {
 						rows = append(rows, []any{t.label, "not found", ""})
@@ -72,18 +73,12 @@ func newConfigValidateCmd() *cobra.Command {
 				}
 				rows = append(rows, []any{t.label, "ok", ""})
 			}
-			rerr := RenderResult(cmd, &output.Result{
-				Columns: []string{"file", "status", "error"},
-				Rows:    rows,
-			}, output.Meta{})
-			if rerr != nil {
-				return rerr
-			}
+			res := &output.Result{Columns: []string{"file", "status", "error"}, Rows: rows}
 			if failures > 0 {
-				return output.NewError(output.CodeConfigInvalid,
-					"some config files failed validation", "fix the reported files and retry")
+				return RenderPartial(cmd, res, output.Meta{}, output.NewError(output.CodeConfigInvalid,
+					"some config files failed validation", "fix the reported files and retry"))
 			}
-			return nil
+			return RenderResult(cmd, res, output.Meta{})
 		},
 	}
 }

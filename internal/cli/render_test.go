@@ -36,11 +36,15 @@ func TestRenderPartial(t *testing.T) {
 	cause := output.NewError(output.CodeConnectFailed, "1 of 1 endpoints failed", "")
 
 	cmd, buf := partialCmd(true)
-	err := RenderPartial(cmd, res, output.Meta{}, cause)
+	meta := output.Meta{Connector: "etcd", Connection: "local", ElapsedMS: 10, Truncated: true}
+	err := RenderPartial(cmd, res, meta, cause)
 	if err == nil {
 		t.Fatal("json mode should return the error")
 	}
 	e := output.ToError(err)
+	if e.Meta != meta {
+		t.Fatal("partial result lost metadata")
+	}
 	if e.Code != output.CodeConnectFailed {
 		t.Fatalf("code = %s, want %s", e.Code, output.CodeConnectFailed)
 	}

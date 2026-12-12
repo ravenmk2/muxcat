@@ -78,7 +78,7 @@ server-side).`,
 					"response is not valid JSON: "+err.Error(), "")
 			}
 			cols, rows := hitsToTable(parsed.Hits)
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  cols,
 				Rows:     rows,

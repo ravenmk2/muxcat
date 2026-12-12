@@ -54,6 +54,29 @@ func loadDefaults() defaults {
 	return out
 }
 
+func commandDefaults(cmd *cobra.Command) defaults {
+	if d := RuntimeFrom(cmd.Context()).defaults; d != nil {
+		return *d
+	}
+	return loadDefaults()
+}
+
+func resolveMode(cmd *cobra.Command, d defaults) (output.Mode, error) {
+	flags := cmd.Flags()
+	if flags.Lookup("json") == nil {
+		flags = cmd.Root().PersistentFlags()
+	}
+	format, _ := flags.GetString("output")
+	jsonOut, _ := flags.GetBool("json")
+	return output.ResolveMode(format, jsonOut, d.output, RuntimeFrom(cmd.Context()).TTY)
+}
+
+// JSONMode includes the configured default for commands with streaming paths.
+func JSONMode(cmd *cobra.Command) bool {
+	mode, _ := resolveMode(cmd, commandDefaults(cmd))
+	return mode == output.ModeJSON
+}
+
 // FlagTimeout resolves the command timeout: an explicit --timeout flag >
 // props.defaults.timeout > DefaultTimeout.
 func FlagTimeout(cmd *cobra.Command) time.Duration {
@@ -62,7 +85,7 @@ func FlagTimeout(cmd *cobra.Command) time.Duration {
 			return d
 		}
 	}
-	if s := loadDefaults().timeout; s != "" {
+	if s := commandDefaults(cmd).timeout; s != "" {
 		if d, err := time.ParseDuration(s); err == nil {
 			return d
 		}
@@ -78,7 +101,7 @@ func FlagLimit(cmd *cobra.Command) int {
 			return n
 		}
 	}
-	if d := loadDefaults(); d.hasLimit {
+	if d := commandDefaults(cmd); d.hasLimit {
 		return int(d.limit)
 	}
 	return DefaultLimit
@@ -88,8 +111,8 @@ func FlagLimit(cmd *cobra.Command) int {
 // auto and constructs the Renderer.
 func resolveRenderer(cmd *cobra.Command) (output.Renderer, output.Mode, error) {
 	rt := RuntimeFrom(cmd.Context())
-	defs := loadDefaults()
-	mode, err := output.ResolveMode(FlagString(cmd, "output"), FlagBool(cmd, "json"), defs.output, rt.TTY)
+	defs := commandDefaults(cmd)
+	mode, err := resolveMode(cmd, defs)
 	if err != nil {
 		return nil, "", err
 	}
@@ -120,7 +143,9 @@ func RenderPartial(cmd *cobra.Command, r *output.Result, meta output.Meta, err e
 		return rerr
 	}
 	if mode == output.ModeJSON {
-		return output.ToError(err).WithData(r.Payload())
+		e := *output.ToError(err)
+		e.Meta = meta
+		return e.WithData(r.Payload())
 	}
 	if rerr := renderer.Render(cmd.OutOrStdout(), r); rerr != nil {
 		return rerr

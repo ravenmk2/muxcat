@@ -65,7 +65,7 @@ func newQueueLsCmd() *cobra.Command {
 					}
 				}
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  []string{"id", "job", "why", "waiting", "state"},
 				Rows:     rows,

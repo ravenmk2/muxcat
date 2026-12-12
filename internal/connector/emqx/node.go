@@ -65,7 +65,7 @@ func newNodeLsCmd() *cobra.Command {
 					intOf(n, "live_connections"),
 				})
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns: []string{"node", "version", "edition", "uptime", "connections", "live_connections"},
 				Rows:    rows,

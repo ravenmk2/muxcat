@@ -56,7 +56,7 @@ func newConnectionLsCmd() *cobra.Command {
 					peerAddr(cn), str(cn["protocol"]),
 				})
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  []string{"name", "user", "vhost", "state", "channels", "peer", "protocol"},
 				Rows:     rows,

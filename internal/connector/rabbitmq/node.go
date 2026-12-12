@@ -56,7 +56,7 @@ func newNodeLsCmd() *cobra.Command {
 					uptimeStr(n["uptime"]),
 				})
 			}
-			rows, truncated := applyLimit(rows, cli.FlagLimit(cmd))
+			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  []string{"name", "running", "type", "mem_used", "disk_free", "fd_used", "sockets_used", "uptime"},
 				Rows:     rows,

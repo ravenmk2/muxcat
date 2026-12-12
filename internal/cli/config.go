@@ -54,7 +54,7 @@ func newConfigGetCmd() *cobra.Command {
 		Example: `  muxcat config get defaults.output
   muxcat config get defaults.timeout --json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			doc, err := config.Load(config.MainFile)
+			doc, err := config.LoadMain()
 			if err != nil {
 				return err
 			}
@@ -72,23 +72,18 @@ func newConfigGetCmd() *cobra.Command {
 func newConfigSetCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "set <key> <value>",
-		Short: "Write a config value by dot path (value is parsed as JSON, falling back to string)",
+		Short: "Validate and write a config value by dot path",
+		Long:  "Values are parsed as JSON, falling back to text. To manage the master key source, use muxcat config key init or unset-source.",
 		Args:  ExactArgs(2, "<key> <value>", "key", "value"),
 		Example: `  muxcat config set defaults.output json
   muxcat config set defaults.limit 500`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			path := config.NormalizePath(config.MainFile, args[0])
-			err := config.WithMainLock(func() error {
-				doc, err := config.Load(config.MainFile)
-				if err != nil {
-					return err
-				}
-				config.Set(doc, path, config.ParseValue(args[1]))
-				return config.Save(config.MainFile, doc)
-			})
-			if err != nil {
+			if err := config.SetMain(path, args[1]); err != nil {
 				return err
 			}
+			// A change to defaults.output applies to this command's reply as well.
+			RuntimeFrom(cmd.Context()).defaults = nil
 			return RenderResult(cmd, &output.Result{Message: "set " + path}, output.Meta{})
 		},
 	}
@@ -101,12 +96,13 @@ func newConfigKeyCmd() *cobra.Command {
 		Long: `Select the master key that encrypts stored credentials.
 Run muxcat config key init to set up the platform default, then
 muxcat config key status to inspect the selection. With no selection,
-automation can supply a Base64-encoded 32-byte key through MUXCAT_KEY.`,
+automation can supply a Base64-encoded 32-byte key through MUXCAT_KEY.
+To re-encrypt into a new directory, use muxcat config key rotate --out <dir>.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
 		},
 	}
-	c.AddCommand(newConfigKeyInitCmd(), newConfigKeyStatusCmd(), newConfigKeyUnsetSourceCmd())
+	c.AddCommand(newConfigKeyInitCmd(), newConfigKeyStatusCmd(), newConfigKeyUnsetSourceCmd(), newConfigKeyRotateCmd())
 	return c
 }
 
@@ -179,4 +175,31 @@ MUXCAT_KEY supplies a key without prior initialization.`,
 			return RenderResult(cmd, result, output.Meta{})
 		},
 	}
+}
+
+func newConfigKeyRotateCmd() *cobra.Command {
+	c := &cobra.Command{
+		Use:   "rotate --out <new-directory>",
+		Short: "Export connections under a new file-backed master key",
+		Long: `Verify and re-encrypt stored credentials in a new configuration directory.
+The parent directory must exist. Only config.json and registered connector
+documents are copied. Keep the original key source for rollback.
+Set MUXCAT_HOME to the new directory to activate it after a successful export.`,
+		Args: cobra.NoArgs,
+		Example: `  muxcat config key rotate --out ./muxcat-new
+  muxcat config key rotate --out ./muxcat-new --json`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			dest := FlagString(cmd, "out")
+			if dest == "" {
+				return output.NewError(output.CodeMissingArgument, "missing --out", "choose a new directory")
+			}
+			count, err := secret.Rotate(dest, connectorNamesConfigFiles())
+			if err != nil {
+				return err
+			}
+			return RenderResult(cmd, &output.Result{Value: map[string]any{"credentials": count, "source": "file", "activated": false}, Message: "Export verified. Set MUXCAT_HOME to the new directory to activate it."}, output.Meta{})
+		},
+	}
+	c.Flags().String("out", "", "new directory for the rotated configuration")
+	return c
 }

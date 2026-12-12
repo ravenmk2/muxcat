@@ -14,7 +14,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/gofrs/flock"
 
@@ -65,21 +69,26 @@ func Path(name string) (string, error) {
 // Load reads a config document. A missing file yields the zero-value
 // document (version=1).
 func Load(name string) (Doc, error) {
-	return load(name, false)
+	return load(name, false, false)
+}
+
+// LoadMain preserves numeric literals when reading or editing a setting.
+func LoadMain() (Doc, error) {
+	return load(MainFile, false, true)
 }
 
 // LoadValidatedMain distinguishes an absent config from a malformed one
 // before credentials are read or a master key is created.
 func LoadValidatedMain() (Doc, error) {
-	return load(MainFile, true)
+	return load(MainFile, true, true)
 }
 
-func load(name string, validate bool) (Doc, error) {
+func load(name string, validate, exact bool) (Doc, error) {
 	path, err := Path(name)
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(path)
+	data, err := ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		// A dangling config symlink is an unreadable selection, not a
 		// fresh config. Falling back to an inherited key could lose access.
@@ -100,7 +109,9 @@ func load(name string, validate bool) (Doc, error) {
 			return nil, output.NewError(output.CodeConfigInvalid,
 				"invalid config.json", "check config.json against the schema (props.key.source accepts file, keyring or env)")
 		}
-		// Source changes must preserve unrelated numeric settings exactly.
+	}
+	if exact && json.Valid(data) {
+		// Configuration writes must preserve unrelated numeric settings exactly.
 		decoder := json.NewDecoder(bytes.NewReader(data))
 		decoder.UseNumber()
 		err = decoder.Decode(&doc)
@@ -120,7 +131,11 @@ func load(name string, validate bool) (Doc, error) {
 // WithMainLock serializes read-modify-write operations, including backend
 // initialization. The separate lock stays valid across config.json renames.
 func WithMainLock(update func() error) error {
-	path, err := Path(".config.lock")
+	return withLock(".config.lock", update)
+}
+
+func withLock(name string, update func() error) error {
+	path, err := Path(name)
 	if err != nil {
 		return err
 	}
@@ -138,6 +153,10 @@ func WithMainLock(update func() error) error {
 // Save writes a config document atomically: 2-space-indented JSON, temp
 // file + rename, permission 0600.
 func Save(name string, doc Doc) error {
+	return save(name, doc)
+}
+
+func save(name string, doc any) error {
 	path, err := Path(name)
 	if err != nil {
 		return err
@@ -149,6 +168,11 @@ func Save(name string, doc Doc) error {
 	data, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return err
+	}
+	if name != MainFile && schema.SchemaName(name) != "" {
+		if err := schema.Validate(name, data); err != nil {
+			return err
+		}
 	}
 	data = append(data, '\n')
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".muxcat-*.tmp")
@@ -167,7 +191,8 @@ func Save(name string, doc Doc) error {
 		_ = os.Remove(tmpName)
 		return output.NewError(output.CodeConfigInvalid, "failed to write config: "+err.Error(), "")
 	}
-	if err := os.Rename(tmpName, path); err != nil {
+	err = retrySharingViolation(func() error { return os.Rename(tmpName, path) })
+	if err != nil {
 		_ = os.Remove(tmpName)
 		return output.NewError(output.CodeConfigInvalid,
 			fmt.Sprintf("failed to save config %s: %v", path, err), "")
@@ -227,8 +252,81 @@ func Set(doc Doc, path string, value any) {
 // (number/bool/null/quoted string), falling back to the raw string.
 func ParseValue(s string) any {
 	var v any
-	if err := json.Unmarshal([]byte(s), &v); err == nil {
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.UseNumber()
+	if json.Valid([]byte(s)) && dec.Decode(&v) == nil {
 		return v
 	}
 	return s
+}
+
+// SetMain validates the resulting document so an invalid setting can
+// still be repaired. Secret source changes belong to config key only.
+func SetMain(path, value string) error {
+	return WithMainLock(func() error {
+		doc, err := LoadMain()
+		if err != nil {
+			return err
+		}
+		before, hadKey := Get(doc, "props.key")
+		if path == "props.key" || strings.HasPrefix(path, "props.key.") {
+			return protectedKeyError()
+		}
+		Set(doc, path, ParseValue(value))
+		after, hasKey := Get(doc, "props.key")
+		if hadKey != hasKey || !reflect.DeepEqual(before, after) {
+			return protectedKeyError()
+		}
+		data, err := json.Marshal(doc)
+		if err != nil {
+			return err
+		}
+		if err := schema.Validate(MainFile, data); err != nil {
+			return err
+		}
+		if v, ok := Get(doc, "props.defaults.timeout"); ok {
+			text, _ := v.(string)
+			if d, err := time.ParseDuration(text); err != nil || d <= 0 {
+				return output.NewError(output.CodeConfigInvalid, "defaults.timeout must be a positive duration", "examples: 5s, 1m")
+			}
+		}
+		return Save(MainFile, doc)
+	})
+}
+
+func protectedKeyError() error {
+	return output.NewError(output.CodeConfigInvalid, "config set cannot change the master key source", "use muxcat config key init or muxcat config key unset-source")
+}
+
+// Windows may briefly deny an open during replacement, or a rename while
+// another reader is closing its handle. Retry the individual operation,
+// never the transaction or a command that may have external side effects.
+func retrySharingViolation(op func() error) error {
+	const (
+		accessDenied     = syscall.Errno(5)
+		sharingViolation = syscall.Errno(32)
+	)
+	err := op()
+	if runtime.GOOS != "windows" {
+		return err
+	}
+	for delay := time.Millisecond; delay <= 64*time.Millisecond; delay *= 2 {
+		if !errors.Is(err, sharingViolation) && !errors.Is(err, accessDenied) {
+			break
+		}
+		time.Sleep(delay)
+		err = op()
+	}
+	return err
+}
+
+// ReadFile reads a config file even when another process is replacing it.
+func ReadFile(path string) ([]byte, error) {
+	var data []byte
+	err := retrySharingViolation(func() error {
+		var err error
+		data, err = os.ReadFile(path)
+		return err
+	})
+	return data, err
 }
