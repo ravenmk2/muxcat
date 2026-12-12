@@ -28,6 +28,12 @@ type Store[I, C any] struct {
 }
 
 func (s Store[I, C]) Load() (*Connector[I, C], error) {
+	return s.load(nil)
+}
+
+// Only writers need the extra top-level fields allowed by the schema.
+// Capture them from the same bytes as the locked typed snapshot.
+func (s Store[I, C]) load(extra map[string]json.RawMessage) (*Connector[I, C], error) {
 	path, err := Path(s.File)
 	if err != nil {
 		return nil, err
@@ -37,6 +43,19 @@ func (s Store[I, C]) Load() (*Connector[I, C], error) {
 	if err == nil {
 		if err := json.Unmarshal(data, &cfg); err != nil || cfg == nil {
 			return nil, output.NewError(output.CodeConfigInvalid, s.File+" has invalid structure", "check the file with muxcat config validate")
+		}
+		if extra != nil {
+			if err := json.Unmarshal(data, &extra); err != nil {
+				return nil, output.NewError(output.CodeConfigInvalid, s.File+" has invalid structure", "")
+			}
+			// Match encoding/json's case-insensitive struct field lookup.
+			// Remove owned fields even when omitempty drops their new value.
+			for key := range extra {
+				switch strings.ToLower(key) {
+				case "version", "instances", "connections", "defaultconnection":
+					delete(extra, key)
+				}
+			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, output.NewError(output.CodeConfigInvalid, "failed to read config "+path+": "+err.Error(), "")
@@ -63,14 +82,26 @@ func (s Store[I, C]) update(change func(*Connector[I, C]) error) (*Connector[I, 
 	var cfg *Connector[I, C]
 	err := withLock("."+s.File+".lock", func() error {
 		var err error
-		cfg, err = s.Load()
+		extra := make(map[string]json.RawMessage)
+		cfg, err = s.load(extra)
 		if err != nil {
 			return err
 		}
 		if err = change(cfg); err != nil {
 			return err
 		}
-		return save(s.File, cfg)
+		if len(extra) == 0 {
+			return save(s.File, cfg)
+		}
+		// Merge the updated fields without decoding custom numbers as float64.
+		updated, err := json.Marshal(cfg)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(updated, &extra); err != nil {
+			return err
+		}
+		return save(s.File, extra)
 	})
 	return cfg, err
 }

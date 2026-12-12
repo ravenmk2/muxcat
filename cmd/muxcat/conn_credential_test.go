@@ -93,6 +93,41 @@ func TestConnCredentialUpdate(t *testing.T) {
 	}
 }
 
+func TestConnEditsKeepCustomFields(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("MUXCAT_HOME", home)
+	localCommand(t, "", "config", "key", "init", "--source=file")
+	file := filepath.Join(home, "redis.json")
+	const initial = `{"version":1,"custom":{"counter":9007199254740993,"labels":["demo",null]},"note":null}`
+	if err := os.WriteFile(file, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := config.Inspect("redis.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"add", "local", "--host", "127.0.0.1"},
+		{"set-passwd", "local", "--password", "s3cret"},
+		{"add", "other", "--host", "127.0.0.1"},
+		{"default", "other"},
+		{"rm", "other", "--yes"},
+		{"rm", "local", "--yes"},
+	} {
+		localCommand(t, "", append([]string{"redis", "conn"}, args...)...)
+		after, err := config.Inspect("redis.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if note, ok := after["note"]; !ok || note != nil || !reflect.DeepEqual(before["custom"], after["custom"]) {
+			t.Fatalf("custom fields changed after conn %s", args[0])
+		}
+		if args[0] == "rm" && args[1] == "local" && !reflect.DeepEqual(before, after) {
+			t.Fatal("deleted entries survived the last removal")
+		}
+	}
+}
+
 func TestConnPasswdInputs(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("MUXCAT_HOME", home)

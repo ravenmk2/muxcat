@@ -13,6 +13,7 @@ muxcat 是一个面向基础设施后端的统一命令行客户端：以内置 
 - 配置目录：`os.UserHomeDir()/.config/muxcat/`，全平台统一；环境变量 `MUXCAT_HOME` 覆盖。
 - `config.json` 为主配置，`version` + `props` 两层；`props.defaults` 存 `output`/`color`/`timeout`/`limit` 等默认值。`config get/set` 的点路径对 config.json 隐式补 `props.` 前缀。
 - 每个 connector 各自一个 JSON 文件（如 `sqlite.json`），`version` + `instances` / `connections` / `defaultConnection` 扁平结构。
+- 添加、删除连接、切换默认连接和更新凭据时，保留 Schema 允许的自定义顶层字段及其中的整数精度。
 - JSON 配置文件权限为 0600（Windows 上尽力而为），通过临时文件 + rename 原子写入，使用两空格缩进。主配置的读改写和密钥初始化共用配置目录中的 `.config.lock`，防止并发命令覆盖选择或生成多把文件密钥。
 - 各 Connector 通过 `config.Store` 读取强类型模型。添加、删除、修改凭据和切换默认连接按文件独立加锁，交互完成后在锁内重读、复查、校验并原子写入。删除或修改凭据时如果目标连接或实例已被替换则中止，删除默认连接后按名称排序选择下一个。
 - `config set` 校验写入后的完整文档，保留大整数精度。修改密钥来源必须使用 `config key` 子命令，整体替换 `props` 也不能改变来源。

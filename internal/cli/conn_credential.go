@@ -44,7 +44,8 @@ func NewConnCredentialCmd[I, C any](
 		Use:   command + " <name>",
 		Short: "Update the " + label + " stored locally for a connection",
 		Long: fmt.Sprintf(`Save a new encrypted %s for an existing connection.
-The command does not contact the server or change the server account.
+The command preserves custom top-level configuration fields. It does
+not contact the server or change the server account.
 
 On a terminal, enter the new value at the masked prompt. For scripts,
 pipe one non-empty line to --%s-stdin. Spaces are preserved.`, label, flag),
