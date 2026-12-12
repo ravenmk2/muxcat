@@ -128,6 +128,47 @@ func TestConnLifecycle(t *testing.T) {
 	}
 }
 
+func TestConnAddPreservesSharedInstance(t *testing.T) {
+	path := setupEnv(t)
+	file := filepath.Join(os.Getenv("MUXCAT_HOME"), FileName)
+	doc := Config{
+		Version: 1, DefaultConnection: "local",
+		Instances: map[string]Instance{"local": {Path: path}},
+		Connections: map[string]Connection{
+			"local": {Instance: "local"},
+			"other": {Instance: "local", Readonly: true},
+		},
+	}
+	data, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runMuxcat(t, "sqlite", "conn", "rm", "local", "--yes"); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runMuxcat(t, "sqlite", "conn", "add", "local", "--path", ":memory:", "--set-default"); err == nil || output.ToError(err).Code != output.CodeConfigInvalid {
+		t.Fatal("expected a shared instance conflict")
+	}
+	// Exercise the locked check separately from the CLI preflight.
+	if _, err := store.Add("local", Instance{Path: ":memory:"}, Connection{Instance: "local"}, true); err == nil || output.ToError(err).Code != output.CodeConfigInvalid {
+		t.Fatal("locked update replaced the shared instance")
+	}
+	if after, err := os.ReadFile(file); err != nil || !bytes.Equal(before, after) {
+		t.Fatal("rejected add modified the configuration")
+	}
+	if _, err := runMuxcat(t, "sqlite", "conn", "rm", "other", "--yes"); err != nil {
+		t.Fatal(err)
+	}
+	addConn(t, "local", ":memory:")
+}
+
 func TestConnRmRequiresYesNonTTY(t *testing.T) {
 	dbPath := setupEnv(t)
 	addConn(t, "local", dbPath)

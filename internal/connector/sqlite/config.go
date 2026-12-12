@@ -33,10 +33,9 @@ type Connection struct {
 type Config config.Connector[Instance, Connection]
 
 var store = config.Store[Instance, Connection]{
-	File:                   FileName,
-	InstanceOf:             func(c Connection) string { return c.Instance },
-	NotFound:               connNotFound,
-	AllowSharedReplacement: true,
+	File:       FileName,
+	InstanceOf: func(c Connection) string { return c.Instance },
+	NotFound:   connNotFound,
 }
 
 func loadConfig() (*Config, error) {

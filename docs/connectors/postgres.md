@@ -200,7 +200,9 @@ PostgreSQL connector（PG 12+，已在 16 / 17 / 18 实测），基于纯 Go 驱
 
 ## 连接配置构建
 
-程序化配置而非手工拼 DSN：`pgx.ParseConfig("sslmode=require|disable")`（仅常量 token 走连接串解析，获得 libpq 语义的 TLS 行为），随后 Host/Port/User/Database/Password/RuntimeParams 全部结构化赋值——密码含任意特殊字符也无需转义，明文只存在于内存。`stdlib.OpenDB(*cfg)` 打开 `database/sql` 句柄，`PingContext` 验证后即用。`--db` 覆盖与 `database` 缺省回退 `postgres` 均在配置层完成。
+连接只使用 muxcat 保存的实例地址、端口和连接凭据。`PGHOST`、`PGPORT` 不提供备用目标，未保存密码时也不会从 `PGPASSWORD`、`PGPASSFILE` 或默认密码文件取值。需要密码时使用 `muxcat postgres conn set-passwd <name>`。
+
+`pgx.ParseConfig` 先以固定单一端点、空密码和空密码文件路径初始化驱动配置，再按实例和连接结构化设置主机、端口、TLS、用户名、数据库和密码。明文密码只存在于内存。`stdlib.OpenDB(*cfg)` 打开 `database/sql` 句柄，`PingContext` 验证连接。`--db` 可覆盖本次调用的数据库，缺省库为 `postgres`。
 
 ## 示例
 

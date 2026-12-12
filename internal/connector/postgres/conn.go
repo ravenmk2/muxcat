@@ -25,7 +25,8 @@ func newConnCmd() *cobra.Command {
 (endpoint: host, port, tls) and connection (credentials, default
 database, policies) in one step. Passwords are stored encrypted and
 never echoed by ls/show. The default connection is used when
--c/--conn is not passed.`,
+-c/--conn is not passed. PGHOST, PGPORT, PGPASSWORD and password files
+are ignored. Use conn set-passwd to save a password.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
 		},

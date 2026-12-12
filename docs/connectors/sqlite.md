@@ -21,7 +21,8 @@ SQLite 是 muxcat 的首个 connector，也是后续 connector 设计文档的�
   `ensureDb` 为 true 时允许首次使用时创建不存在的数据库文件（见「隐式建库防护」）。
 - `connections`：名字 → `{instance, readonly?, timeout?}`；`timeout` 为 Go duration 字符串（如 `5s`），覆盖全局 `--timeout`。
 - `defaultConnection`：缺省连接名；`-c/--conn` 未指定时使用，两者皆无报 `CONN_NOT_FOUND`。
-- `conn add <name>` 同名创建 instance 与 connection（instance 名 = 连接名）；`conn rm` 删除连接时，同名 instance 无其他引用则一并删除；删除默认连接后按名字排序取第一个为新默认。
+- `conn add <name>` 同名创建 instance 与 connection。如果同名 instance 仍被其他连接引用，命令返回 `CONFIG_INVALID`，保留原数据库路径和默认连接。请改用其他名称。
+- `conn rm` 删除连接时，仅在最后一个引用移除后删除对应 instance。删除默认连接后按名字排序取第一个为新默认。
 
 ## 命令
 

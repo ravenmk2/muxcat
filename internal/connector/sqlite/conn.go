@@ -43,7 +43,9 @@ func newConnAddCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "add <name>",
 		Short: "Add a connection (creates an instance of the same name)",
-		Args:  cli.ExactArgs(1, "<name>", "name"),
+		Long: `Add a connection and a same-named database instance. Choose a different
+name if another connection still references that instance.`,
+		Args: cli.ExactArgs(1, "<name>", "name"),
 		Example: `  muxcat sqlite conn add local --path ./app.db --ensure-db --set-default
   muxcat sqlite conn add shared --path ~/data/team.db --timeout 10s
   muxcat sqlite conn add ro --path ./app.db --readonly`,

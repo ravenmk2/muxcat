@@ -25,8 +25,6 @@ type Store[I, C any] struct {
 	InstanceOf       func(C) string
 	NotFound         func(string) *output.Error
 	ValidateInstance func(I) *output.Error
-	// SQLite historically allows replacing an instance with another reference.
-	AllowSharedReplacement bool
 }
 
 func (s Store[I, C]) Load() (*Connector[I, C], error) {
@@ -90,7 +88,7 @@ func (s Store[I, C]) checkAdd(cfg *Connector[I, C], name string) error {
 	if _, ok := cfg.Connections[name]; ok {
 		return output.NewError(output.CodeConfigInvalid, "connection already exists: "+name, "remove it first with muxcat "+strings.TrimSuffix(s.File, ".json")+" conn rm "+name)
 	}
-	if _, ok := cfg.Instances[name]; ok && !s.AllowSharedReplacement {
+	if _, ok := cfg.Instances[name]; ok {
 		for n, c := range cfg.Connections {
 			if s.InstanceOf(c) == name {
 				return output.NewError(output.CodeConfigInvalid, fmt.Sprintf("instance %q already exists and is referenced by connection %q", name, n), "choose another name, or remove connection "+n+" first")

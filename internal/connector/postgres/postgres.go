@@ -50,7 +50,10 @@ client-side guard plus the server-side default_transaction_read_only
 runtime parameter applied to every physical connection), and
 execute/kill are refused on it. Every invocation opens its own
 connection; statements are single-shot (no multi-statement scripts, no
-transactions).`,
+transactions).
+
+Hosts and passwords come from the saved connection only. PGHOST,
+PGPORT, PGPASSWORD and password files do not supply fallback values.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
 		},
@@ -94,21 +97,19 @@ func meta(connName string, start time.Time, truncated bool) output.Meta {
 // connection's database for this invocation only; an empty database falls
 // back to "postgres".
 func pgConfig(inst Instance, conn Connection, dbOverride string) (*pgx.ConnConfig, error) {
-	// Only the constant sslmode token goes through the conn-string parser;
-	// every user-controlled field is assigned structurally afterwards.
-	cfg, err := pgx.ParseConfig("sslmode=disable")
+	// Pin a single placeholder endpoint before pgx parses host/port lists.
+	// An empty password alone still triggers a passfile lookup in pgx.
+	cfg, err := pgx.ParseConfig("host=127.0.0.1 port=5432 sslmode=disable password='' passfile=''")
 	if err != nil {
 		return nil, output.NewError(output.CodeConfigInvalid,
-			"failed to build the driver config: "+err.Error(), "")
+			"failed to build the driver config", "check PostgreSQL client environment settings")
 	}
+	cfg.Fallbacks = nil
+	cfg.Password = ""
 	cfg.Host = inst.Host
 	cfg.Port = uint16(inst.Port) // validated to 1-65535 at conn add / schema
 	if inst.TLS {
-		// sslmode=require semantics (libpq): encrypt without CA
-		// verification, matching mysql's tls=true. Assigned structurally
-		// because ParseConfig resolves TLS against the parse-time default
-		// host, which is a unix socket directory on macOS/Linux — and TLS
-		// settings are silently ignored for unix sockets there.
+		// Apply the instance TLS policy after replacing the placeholder host.
 		cfg.TLSConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // intentional: sslmode=require encrypts without verification
 	}
 	cfg.User = conn.Username

@@ -90,10 +90,10 @@ func TestPGConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.Host != "db.local" || cfg.Port != 5433 || cfg.User != "alice" || cfg.Database != "app" {
-		t.Fatalf("config = %+v", cfg)
+		t.Fatal("incorrect connection target, user or database")
 	}
 	if cfg.Password != plain {
-		t.Fatalf("password did not survive verbatim: %q", cfg.Password)
+		t.Fatal("password did not survive verbatim")
 	}
 	if cfg.TLSConfig != nil {
 		t.Fatal("tls=false instance must not get a TLS config")
@@ -136,6 +136,50 @@ func TestPGConfig(t *testing.T) {
 	}
 	if cfg.RuntimeParams["default_transaction_read_only"] != "on" {
 		t.Fatalf("readonly runtime param = %v", cfg.RuntimeParams)
+	}
+}
+
+func TestPGConfigUsesOnlySavedTargetAndPassword(t *testing.T) {
+	setupEnv(t)
+	t.Setenv("PGSERVICE", "")
+	t.Setenv("PGHOST", "127.0.0.1,example.com")
+	t.Setenv("PGUSER", "guest")
+	t.Setenv("PGDATABASE", "other")
+	passfile := filepath.Join(t.TempDir(), "pgpass")
+	if err := os.WriteFile(passfile, []byte("*:*:*:*:topsecret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PGPASSFILE", passfile)
+	inst := Instance{Host: "example.com", Port: 5434, TLS: true}
+	for _, tc := range []struct{ name, envPassword, port string }{
+		{"environment", "topsecret", "5432,5433"},
+		{"passfile", "", "5432,5433"},
+		{"invalid inherited port", "", "invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PGPASSWORD", tc.envPassword)
+			t.Setenv("PGPORT", tc.port)
+			cfg, err := pgConfig(inst, Connection{}, "")
+			if err != nil {
+				t.Fatal("unrelated environment settings prevented config creation")
+			}
+			if cfg.Host != inst.Host || int(cfg.Port) != inst.Port || cfg.TLSConfig == nil || len(cfg.Fallbacks) != 0 {
+				t.Error("unexpected endpoint, TLS policy or fallback")
+			}
+			if cfg.User != "" || cfg.Password != "" || cfg.Database != "postgres" {
+				t.Error("inherited credentials or database")
+			}
+		})
+	}
+	t.Setenv("PGPASSWORD", "topsecret")
+	t.Setenv("PGPORT", "5432,5433")
+	encrypted, err := secret.Encrypt(testMasterKey, []byte("s3cret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := pgConfig(inst, Connection{Username: "guest", Password: encrypted}, "shop")
+	if err != nil || cfg.User != "guest" || cfg.Password != "s3cret" || cfg.Database != "shop" || len(cfg.Fallbacks) != 0 {
+		t.Fatal("explicit credentials, endpoint or database override lost")
 	}
 }
 
