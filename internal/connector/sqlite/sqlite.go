@@ -40,9 +40,10 @@ A connection points at a database file (the path supports ~
 expansion) and carries usage policies: a readonly connection
 opens the file with mode=ro, so SQLite itself rejects writes;
 without --ensure-db a missing file is an error instead of a
-silently created empty database. Every invocation opens the
-file fresh; statements are single-shot (no multi-statement
-scripts, no transactions).`,
+silently created empty database. Each invocation opens a new
+connection. A query argument can contain multiple statements.
+Use explicit BEGIN and COMMIT in that argument for atomic writes.
+See "muxcat sqlite query --help" for result handling.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
 		},

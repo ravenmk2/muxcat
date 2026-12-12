@@ -402,6 +402,37 @@ func TestFirstKeyword(t *testing.T) {
 	}
 }
 
+func TestMultipleStatements(t *testing.T) {
+	addConn(t, "demo", setupEnv(t))
+	if got := queryOK(t, "SELECT 1; SELECT 2", "--stream", "jsonl"); got != "[2]\n" {
+		t.Fatalf("expected only the last result set, got %q", got)
+	}
+	queryOK(t, "CREATE TABLE tasks(id INTEGER PRIMARY KEY)")
+	const inserts = "INSERT INTO tasks VALUES (1); INSERT INTO tasks VALUES (2)"
+	if got := queryOK(t, inserts, "--json"); !strings.Contains(got, `"rows_affected": 1`) {
+		t.Fatalf("expected a single write count, got %s", got)
+	}
+	checkIDs := func(want string) {
+		t.Helper()
+		if got := queryOK(t, "SELECT id FROM tasks ORDER BY id", "--stream", "jsonl"); got != want {
+			t.Fatalf("persisted rows = %q, want %q", got, want)
+		}
+	}
+	checkIDs("[1]\n[2]\n")
+
+	// The second insert violates the primary key. Only the explicit
+	// transaction should discard the first insert when the command ends.
+	const conflict = "INSERT INTO tasks VALUES (3); INSERT INTO tasks VALUES (1)"
+	if _, err := runMuxcat(t, "sqlite", "query", "BEGIN; "+conflict+"; COMMIT;"); err == nil {
+		t.Fatal("expected duplicate key in transaction")
+	}
+	checkIDs("[1]\n[2]\n")
+	if _, err := runMuxcat(t, "sqlite", "query", conflict); err == nil {
+		t.Fatal("expected duplicate key after autocommit")
+	}
+	checkIDs("[1]\n[2]\n[3]\n")
+}
+
 func TestCTEWrite(t *testing.T) {
 	addConn(t, "demo", setupEnv(t))
 	queryOK(t, "CREATE TABLE tasks(id INTEGER PRIMARY KEY, done INTEGER)")

@@ -61,12 +61,19 @@ func newQueryCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   `query "SQL"`,
 		Short: "Execute SQL (SELECT-like statements return a result set, others report rows_affected)",
-		Long: `Execute one SQL statement. A statement leading with
+		Long: `Execute SQL from a single argument. For a single statement,
 SELECT/PRAGMA/EXPLAIN/VALUES/TABLE returns a result set, as
 does INSERT/UPDATE/DELETE ... RETURNING; anything else runs via
 Exec and reports rows_affected. For WITH, the outer statement and
 its RETURNING clause determine the result. Without WITH, the word
 "returning" in a string literal can trigger result set handling.
+
+Multiple statements separated by semicolons go to the driver together.
+Only one result is shown. For consecutive SELECTs you get the last
+result set. Write counts are not summed. Run statements separately
+if you need each result, especially when mixing reads and writes.
+Earlier writes can persist after a later error. For atomic writes,
+include BEGIN and COMMIT in the same argument.
 
 Use --stream jsonl or --stream tsv for incremental rows in text mode.
 Streams respect --limit, have no envelope, and may be partial on error.
@@ -78,7 +85,7 @@ writes are rejected by SQLite as READONLY_VIOLATION.`,
 		Args: cli.ExactArgs(1, `"SQL"`, "sql"),
 		Example: `  muxcat sqlite query "SELECT id, email FROM users LIMIT 5"
   muxcat sqlite query "PRAGMA table_info(users)"
-  muxcat sqlite query "UPDATE users SET active = 1 WHERE id = 42"
+  muxcat sqlite query "BEGIN; INSERT INTO tasks(id) VALUES (1); INSERT INTO tasks(id) VALUES (2); COMMIT;"
   muxcat sqlite query "SELECT * FROM logs" -c ro --limit 100 --json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()

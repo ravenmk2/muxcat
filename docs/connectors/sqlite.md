@@ -61,6 +61,20 @@ SQLite 是 muxcat 的首个 connector，也是后续 connector 设计文档的�
 - envelope 的 `meta.connector` 恒为 `sqlite`，`meta.connection` 为实际连接名。
 - SQLite 按每个值的实际类型区分 TEXT 和 BLOB，适用于表达式和同一列中混合存储的值。普通输出和流式输出都将 BLOB 编码为带 `0x` 前缀的大写十六进制字符串，空 BLOB 显示为 `0x`。空文本仍为空字符串，NULL 在文本模式显示为 `NULL`，在 JSON 和 JSONL 中为 `null`。
 
+## 多语句与事务
+
+`sqlite query` 允许在同一个 SQL 参数中用分号分隔多条语句。客户端将整段 SQL 一次交给驱动，只输出一份结果。需要每条语句的结果时，请分别调用。
+
+- `SELECT 1; SELECT 2` 只返回第二个结果集，即 `[[2]]`。
+- 连续两条 `INSERT` 各插入一行时，两行都会写入，`rows_affected` 为 1。它是驱动报告的值，不会累计整批写入。
+- 混合读写时，客户端按开头的语句选择输出路径。以 `WITH` 开头的多语句沿用查询路径。例如 `INSERT INTO tasks(id) VALUES (1); SELECT id FROM tasks` 走 Exec 路径，不显示末尾的查询结果。
+
+每次调用独立打开连接，默认不会为整批语句开启事务。后续语句失败时，之前已提交的写入会保留。需要整批提交时，把 `BEGIN`、写入语句和 `COMMIT` 放在同一次调用中。事务不能跨调用延续。
+
+```sh
+muxcat sqlite query "BEGIN; INSERT INTO tasks(id) VALUES (1); INSERT INTO tasks(id) VALUES (2); COMMIT;"
+```
+
 ## readonly 实现
 
 双层防护（与 mysql/postgres 同一定位：客户端 guard 是防手滑层，服务端约束是硬边界）：
@@ -88,4 +102,4 @@ SQLite 原生行为是打开不存在的文件时静默创建空库，路径打�
 ## 已知限制
 
 - 不以 `WITH` 开头的写语句仍用正则判断 `RETURNING`，字符串中的同名单词也可能触发查询路径，此时 `rows_affected` 报 0。无法识别外层操作的 `WITH` 仍按查询处理。
-- 单连接串行执行；未暴露事务与多语句脚本接口。
+- 单连接串行执行，每次调用只输出一份结果。
