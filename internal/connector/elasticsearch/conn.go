@@ -32,6 +32,18 @@ is not passed.`,
 	}
 	c.AddCommand(
 		newConnAddCmd(),
+		cli.NewConnPasswdCmd(store, masterKey, func(c *Connection) (*string, error) {
+			if c.APIKey != "" {
+				return nil, output.NewError(output.CodeConfigInvalid, "an API key connection cannot use a password", "use conn set-apikey")
+			}
+			return &c.Password, nil
+		}),
+		cli.NewConnCredentialCmd(store, masterKey, "set-apikey", "apikey", "API key", func(c *Connection) (*string, error) {
+			if c.Username != "" || c.Password != "" {
+				return nil, output.NewError(output.CodeConfigInvalid, "a basic auth connection cannot use an API key", "use conn set-passwd")
+			}
+			return &c.APIKey, nil
+		}),
 		newConnLsCmd(),
 		newConnShowCmd(),
 		newConnRmCmd(),

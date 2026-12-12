@@ -34,6 +34,7 @@ Redis connector 接入 Redis standalone 实例（Redis 6+，含 Redis 8），驱
 | 命令 | 说明 |
 |---|---|
 | `redis conn add <name> --host <h> [--port 6379] [--db 0] [--username u] [--password p] [--tls] [--readonly] [--allow-dangerous] [--timeout 5s] [--set-default]` | 新增连接。非 TTY 缺 `--host` 报 `MISSING_ARGUMENT`；TTY 缺参走 huh 表单补全（host/port/db/username/password/tls/readonly）。`--password` 为明文凭据参数，使用时 stderr 警告。无默认连接时自动设为默认 |
+| `redis conn set-passwd <name> [--password-stdin]` | 仅更改本地连接密码，保留旧版实例密码及其他连接，默认掩码输入 |
 | `redis conn ls` | 列出连接（name / addr / user / db / tls / readonly / default 标记） |
 | `redis conn show <name>` | 连接详情；password 不回显 |
 | `redis conn rm <name> [--yes]` | 删除连接；非 TTY 必须 `--yes`，TTY 弹确认 |

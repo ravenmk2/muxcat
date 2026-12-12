@@ -36,6 +36,8 @@ API 核对的权威来源：EMQX 5.8.6 开源版实例实测 + 官方 HTTP API �
 | 命令 | 说明 |
 |---|---|
 | `emqx conn add <name> --url <u> [--username u --password p] [--api-key k --api-secret s] [--readonly] [--timeout 30s] [--set-default]` | 新增连接。非 TTY 缺 `--url` 报 `MISSING_ARGUMENT`；TTY 缺参走 huh 表单补全（url/凭据类型选择 dashboard 或 apikey 或两者/readonly，密码类输入 EchoModePassword）。`--password`/`--api-secret` 为明文凭据参数，使用时 stderr 警告后加密落盘。无默认连接时自动设为默认 |
+| `emqx conn set-passwd <name> [--password-stdin]` | 更新本地 Dashboard 密码，需已有用户名，保留 API 凭据，默认掩码输入 |
+| `emqx conn set-secret <name> [--api-key <id>] [--api-secret-stdin]` | 更新本地 API Secret，默认保留 API Key 标识，可同时更换标识，保留 Dashboard 凭据 |
 | `emqx conn ls` | 列出连接（name / url / auth / username / readonly / default 标记）；auth 列取值 `dashboard` / `apikey` / `dashboard+apikey` |
 | `emqx conn show <name>` | 连接详情；password/apiSecret 不回显（Value map 无这两个字段），apiKey 视同用户名可见 |
 | `emqx conn rm <name> [--yes]` | 删除连接；非 TTY 必须 `--yes`，TTY 弹确认 |

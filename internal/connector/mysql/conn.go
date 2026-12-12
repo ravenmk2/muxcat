@@ -32,6 +32,7 @@ never echoed by ls/show. The default connection is used when
 	}
 	c.AddCommand(
 		newConnAddCmd(),
+		cli.NewConnPasswdCmd(store, masterKey, func(c *Connection) (*string, error) { return &c.Password, nil }),
 		newConnLsCmd(),
 		newConnShowCmd(),
 		newConnRmCmd(),

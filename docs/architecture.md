@@ -14,7 +14,7 @@ muxcat 是一个面向基础设施后端的统一命令行客户端：以内置 
 - `config.json` 为主配置，`version` + `props` 两层；`props.defaults` 存 `output`/`color`/`timeout`/`limit` 等默认值。`config get/set` 的点路径对 config.json 隐式补 `props.` 前缀。
 - 每个 connector 各自一个 JSON 文件（如 `sqlite.json`），`version` + `instances` / `connections` / `defaultConnection` 扁平结构。
 - JSON 配置文件权限为 0600（Windows 上尽力而为），通过临时文件 + rename 原子写入，使用两空格缩进。主配置的读改写和密钥初始化共用配置目录中的 `.config.lock`，防止并发命令覆盖选择或生成多把文件密钥。
-- 各 Connector 通过 `config.Store` 读取强类型模型。添加、删除和切换默认连接按文件独立加锁，交互完成后在锁内重读、复查、校验并原子写入。删除时如果目标连接或实例已被替换则中止，删除默认连接后按名称排序选择下一个。
+- 各 Connector 通过 `config.Store` 读取强类型模型。添加、删除、修改凭据和切换默认连接按文件独立加锁，交互完成后在锁内重读、复查、校验并原子写入。删除或修改凭据时如果目标连接或实例已被替换则中止，删除默认连接后按名称排序选择下一个。
 - `config set` 校验写入后的完整文档，保留大整数精度。修改密钥来源必须使用 `config key` 子命令，整体替换 `props` 也不能改变来源。
 - `muxcat config validate [file...]` 用 `go:embed` 进二进制的 JSON Schema（Draft 2020-12，`schema/` 目录）校验，无参时校验配置目录下全部已知文件。编译结果按文件类型在进程内复用。非空凭据需要符合 `enc:v1:` 的格式，实际解密由 `doctor` 验证。失败时单个 JSON envelope 同时包含校验表格和错误。
 
@@ -42,6 +42,8 @@ muxcat 是一个面向基础设施后端的统一命令行客户端：以内置 
 - `muxcat config key rotate --out <新目录>` 先读取和复查源配置，在内存中使用新生成的 32 字节密钥逐条重加密并解密校验。父目录必须存在，目标必须不存在。目标使用 file 来源，写入独立的 key、已注册 Connector 的配置及 config.json，不复制外部引用文件、锁或其他文件。原始配置、密钥及当前来源都保持不变。仅在导出成功后将 `MUXCAT_HOME` 指向新目录。回退时恢复原目录和原密钥来源。导出期间避免并发修改配置，中断后的不完整目录不能启用。
 - 秘密加密：AES-256-GCM，随机 nonce，密文为 `enc:v1:` + base64(nonce|ciphertext)。秘密在内存中用 `[]byte` 持有。
 - `--password` 类明文凭据参数保留但应 stderr 警告（后续 connector 适用；sqlite 无密码字段）。
+- 支持密码认证的 Connector 提供 `conn set-passwd <name>`（别名 `passwd`）。Jenkins 提供 `conn set-token`，Elasticsearch 提供 `conn set-apikey`，EMQX 提供 `conn set-secret`。SQLite 无连接凭据。这些命令只更新指定连接的本地凭据，使用当前主密钥加密，无需旧凭据，不访问服务端。EMQX 的 `--api-key` 是公开标识，可与 API Secret 一起更新。
+- TTY 默认掩码输入。非交互环境使用与 `conn add` 同名的输入参数（`--password`、`--token`、`--apikey`、`--api-secret`），或加 `-stdin` 后缀从管道或重定向文件读取单行。两种方式互斥。标准输入保留首尾空格，去除行尾换行符，拒绝多行。空凭据一律拒绝写入。
 
 ## 输出契约
 

@@ -34,6 +34,7 @@ API 核对的权威来源：Jenkins 实例自身的 `/api/` 文档入口 + 官�
 | 命令 | 说明 |
 |---|---|
 | `jk conn add <name> --url <u> [--username u] [--token t] [--readonly] [--timeout 30s] [--set-default]` | 新增连接。非 TTY 缺 `--url` 报 `MISSING_ARGUMENT`；TTY 缺参走 huh 表单补全（url/username/API token/readonly）。`--token` 为明文凭据参数，使用时 stderr 警告。无默认连接时自动设为默认 |
+| `jk conn set-token <name> [--token-stdin]` | 更新本地保存的 Jenkins API Token，默认掩码输入，保留用户名 |
 | `jk conn ls` | 列出连接（name / url / username / readonly / default 标记） |
 | `jk conn show <name>` | 连接详情；token 不回显（Value map 无 token 字段） |
 | `jk conn rm <name> [--yes]` | 删除连接；非 TTY 必须 `--yes`，TTY 弹确认 |

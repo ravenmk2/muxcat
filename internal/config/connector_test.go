@@ -71,3 +71,34 @@ func TestStaleRemoval(t *testing.T) {
 		t.Fatal("replacement was lost")
 	}
 }
+
+func TestReplaceConnectionChecksTargetOnly(t *testing.T) {
+	t.Setenv(DirEnv, t.TempDir())
+	s := testStore()
+	before, err := s.Add("demo", "example.com", "demo", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add("other", "127.0.0.1", "other", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceConnection("demo", before, "other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceConnection("demo", before, "demo"); err == nil {
+		t.Fatal("stale update overwrote a changed connection")
+	}
+	cfg, err := s.Load()
+	if err != nil || cfg.DefaultConnection != "other" || cfg.Connections["other"] != "other" || cfg.Connections["demo"] != "other" {
+		t.Fatal("concurrent edits were lost")
+	}
+	if _, err := s.update(func(latest *Connector[string, string]) error {
+		latest.Instances["other"] = "example.com"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceConnection("demo", cfg, "demo"); err == nil {
+		t.Fatal("stale update accepted a changed endpoint")
+	}
+}

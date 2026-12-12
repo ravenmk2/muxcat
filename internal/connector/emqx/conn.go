@@ -40,6 +40,13 @@ Quickstart:
 	}
 	c.AddCommand(
 		newConnAddCmd(),
+		cli.NewConnPasswdCmd(store, masterKey, func(c *Connection) (*string, error) {
+			if c.Username == "" {
+				return nil, output.NewError(output.CodeConfigInvalid, "a dashboard username is required to set a password", "use conn set-secret for API credentials")
+			}
+			return &c.Password, nil
+		}),
+		newConnSetSecretCmd(),
 		newConnLsCmd(),
 		newConnShowCmd(),
 		newConnRmCmd(),
@@ -47,6 +54,23 @@ Quickstart:
 		newConnTestCmd(),
 	)
 	return c
+}
+
+func newConnSetSecretCmd() *cobra.Command {
+	var cmd *cobra.Command
+	cmd = cli.NewConnCredentialCmd(store, masterKey, "set-secret", "api-secret", "API secret", func(c *Connection) (*string, error) {
+		if cmd.Flags().Changed("api-key") {
+			c.APIKey = cli.FlagString(cmd, "api-key")
+		}
+		if c.APIKey == "" {
+			return nil, output.NewError(output.CodeConfigInvalid, "an API secret requires an API key", "pass --api-key with the public identifier")
+		}
+		return &c.APISecret, nil
+	})
+	cmd.Long += "\n\nThe existing API key is reused unless --api-key is supplied. The dashboard login stays unchanged."
+	cmd.Example += "\n  muxcat emqx conn set-secret local --api-key guest"
+	cmd.Flags().String("api-key", "", "replace the public API key identifier together with the secret (stored unencrypted)")
+	return cmd
 }
 
 func newConnAddCmd() *cobra.Command {

@@ -34,6 +34,7 @@ passed.`,
 	}
 	c.AddCommand(
 		newConnAddCmd(),
+		cli.NewConnPasswdCmd(store, masterKey, func(c *Connection) (*string, error) { return &c.Password, nil }),
 		newConnLsCmd(),
 		newConnShowCmd(),
 		newConnRmCmd(),

@@ -34,6 +34,7 @@ PostgreSQL connector（PG 12+，已在 16 / 17 / 18 实测），基于纯 Go 驱
 | 命令 | 说明 |
 |---|---|
 | `postgres conn add <name> --host <host> [--port 5432] [--username U] [--password P] [--database DB] [--tls] [--readonly] [--timeout 5s] [--set-default]` | 新增连接。非 TTY 缺 `--host` 报 `MISSING_ARGUMENT`；`--host` 为空且是 TTY 时走 huh 表单补全（其余字段只补全未显式给出的）。`--password` 明文传参会打 stderr 警告后以 `enc:v1:` 加密落盘。无默认连接时自动设为默认 |
+| `postgres conn set-passwd <name> [--password-stdin]` | 更新本地保存的连接密码，不修改服务端账号，默认掩码输入 |
 | `postgres conn ls` | 列出连接（name / addr / user / database / tls / readonly / default 标记），不泄露密码 blob |
 | `postgres conn show <name>` | 连接详情（不回显密码） |
 | `postgres conn rm <name> [--yes]` | 删除连接；非 TTY 必须 `--yes`，TTY 弹确认 |

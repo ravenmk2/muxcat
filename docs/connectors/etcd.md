@@ -33,6 +33,7 @@ etcd connector 接入 etcd v3 API（仅 v3），驱动为 `go.etcd.io/etcd/clien
 | 命令 | 说明 |
 |---|---|
 | `etcd conn add <name> --endpoints <h:port>[,<h:port>...] [--username u] [--password p] [--tls --cacert --cert --key] [--readonly] [--allow-dangerous] [--timeout 5s] [--set-default]` | 新增连接。非 TTY 缺 `--endpoints` 报 `MISSING_ARGUMENT`；TTY 缺参走 huh 表单补全（endpoints/username/password/tls/readonly，证书路径仅走 flag）。`--password` 为明文凭据参数，使用时 stderr 警告。无默认连接时自动设为默认 |
+| `etcd conn set-passwd <name> [--password-stdin]` | 更新本地保存的连接密码，不修改服务端账号，默认掩码输入 |
 | `etcd conn ls` | 列出连接（name / endpoints / user / tls / readonly / default 标记） |
 | `etcd conn show <name>` | 连接详情；password 不回显 |
 | `etcd conn rm <name> [--yes]` | 删除连接；非 TTY 必须 `--yes`，TTY 弹确认 |

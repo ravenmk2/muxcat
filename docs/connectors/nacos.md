@@ -58,6 +58,7 @@ Nacos connector 通过 Nacos HTTP OpenAPI 接入，**同时支持 Nacos 2.x 与 
 | 命令 | 说明 |
 |---|---|
 | `nacos conn add <name> --url <u> [--username u] [--password p] [--namespace ns] [--version auto\|2\|3] [--readonly] [--timeout 30s] [--set-default]` | 新增连接。非 TTY 缺 `--url` 报 `MISSING_ARGUMENT`；TTY 缺参走 huh 表单补全。`--password` 为明文凭据参数，使用时 stderr 警告。无默认连接时自动设为默认 |
+| `nacos conn set-passwd <name> [--password-stdin]` | 更新本地保存的连接密码，不修改服务端账号，默认掩码输入 |
 | `nacos conn ls` | 列出连接（name / url / username / namespace / readonly / default 标记） |
 | `nacos conn show <name>` | 连接详情；password 不回显（Value map 无 password 字段） |
 | `nacos conn rm <name> [--yes]` | 删除连接；非 TTY 必须 `--yes`，TTY 弹确认 |

@@ -70,6 +70,32 @@ and quotes fields when needed. Both respect the row limit, with zero
 disabling it. Streams have no envelope and can be incomplete on failure.
 Check the exit code. Use `--output plain` to override a JSON default.
 
+## Update a saved credential
+
+Choose the command for your connection and enter the new value at the
+masked prompt. These commands update the encrypted credential in muxcat
+without contacting the server or changing the default connection.
+
+| Credential | Example | Script input |
+|---|---|---|
+| Password | `muxcat redis conn set-passwd local` | `--password-stdin` |
+| Jenkins API token | `muxcat jenkins conn set-token local` | `--token-stdin` |
+| Elasticsearch API key | `muxcat elasticsearch conn set-apikey local` | `--apikey-stdin` |
+| EMQX API secret | `muxcat emqx conn set-secret local` | `--api-secret-stdin` |
+
+All connectors with password authentication support `set-passwd`.
+For EMQX, add `--api-key` to replace the public identifier along with
+the secret. The dashboard login stays unchanged.
+
+For scripts, pipe one non-empty line from a secret provider. For example,
+if the script already has the password in `NEW_PASSWORD`, use
+
+```sh
+printf '%s' "$NEW_PASSWORD" | muxcat redis conn set-passwd local --password-stdin
+```
+
+Use `muxcat redis conn test local` to check the connection afterward.
+
 ## Rotate stored credentials
 
 Run `muxcat config key rotate --out ./muxcat-new` with the original master

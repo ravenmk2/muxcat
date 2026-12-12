@@ -43,9 +43,10 @@ mqtt connector 走 MQTT **wire 协议**（数据面），与 emqx connector（Ma
 
 ### conn 组
 
-与 amqp connector 同构：`conn add/ls/show/rm/default/test`。
+与 amqp connector 同构：`conn add/set-passwd/ls/show/rm/default/test`。
 
 - `conn add <name> --url <u> [--protocol-version 3|5] [--username u] [--password p] [--client-id id] [--readonly] [--timeout <dur>] [--tls-skip-verify] [--set-default]`。`--url`/`--protocol-version` 建 instance，其余建 connection。TTY 缺参走 huh 表单（密码 EchoModePassword）；非 TTY 缺 `--url` 报 `MISSING_ARGUMENT`。
+- `conn set-passwd <name> [--password-stdin]` 更新本地保存的连接密码，不修改服务端账号。
 - `conn ls` 文本列 `name, url, protocol, username, readonly, default`。
 - `conn test <name>`：真实 dial + CONNACK，data `{ok, latency_ms, protocol, transport}` + Message。MQTT 的 CONNACK 不携带 broker product/version，故只报协议版本与传输方式。
 

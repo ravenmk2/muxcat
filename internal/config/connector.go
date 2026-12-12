@@ -124,16 +124,40 @@ func (s Store[I, C]) SetDefault(name string) (*Connector[I, C], error) {
 	})
 }
 
+// checkUnchanged prevents applying a decision made before a prompt to
+// a replacement connection or a different endpoint.
+func (s Store[I, C]) checkUnchanged(name string, before, current *Connector[I, C], action string) error {
+	conn, ok := current.Connections[name]
+	if !ok {
+		return s.NotFound(name)
+	}
+	instance := s.InstanceOf(conn)
+	old, existed := before.Connections[name]
+	if !existed || !reflect.DeepEqual(conn, old) || !reflect.DeepEqual(current.Instances[instance], before.Instances[instance]) {
+		return output.NewError(output.CodeConfigInvalid, "connection changed during "+action, "check the connection and retry")
+	}
+	return nil
+}
+
+// ReplaceConnection only replaces the selected connection. Other changes
+// made while the caller was prompting are retained from the locked reload.
+func (s Store[I, C]) ReplaceConnection(name string, before *Connector[I, C], replacement C) error {
+	_, err := s.update(func(cfg *Connector[I, C]) error {
+		if err := s.checkUnchanged(name, before, cfg, "update"); err != nil {
+			return err
+		}
+		cfg.Connections[name] = replacement
+		return nil
+	})
+	return err
+}
+
 func (s Store[I, C]) Remove(name string, before *Connector[I, C]) error {
 	updated, err := s.update(func(cfg *Connector[I, C]) error {
-		conn, ok := cfg.Connections[name]
-		if !ok {
-			return s.NotFound(name)
+		if err := s.checkUnchanged(name, before, cfg, "removal"); err != nil {
+			return err
 		}
-		instance := s.InstanceOf(conn)
-		if !reflect.DeepEqual(conn, before.Connections[name]) || !reflect.DeepEqual(cfg.Instances[instance], before.Instances[instance]) {
-			return output.NewError(output.CodeConfigInvalid, "connection changed during removal", "check the connection and retry")
-		}
+		instance := s.InstanceOf(cfg.Connections[name])
 		delete(cfg.Connections, name)
 		if cfg.DefaultConnection == name {
 			cfg.DefaultConnection = ""

@@ -31,6 +31,9 @@ passed.`,
 	}
 	c.AddCommand(
 		newConnAddCmd(),
+		cli.NewConnCredentialCmd(store, masterKey, "set-token", "token", "API token", func(c *Connection) (*string, error) {
+			return &c.Token, nil
+		}),
 		newConnLsCmd(),
 		newConnShowCmd(),
 		newConnRmCmd(),

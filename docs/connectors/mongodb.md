@@ -37,6 +37,7 @@ MongoDB connector（MongoDB 6 / 7 / 8，优先覆盖 8），基于官方驱动 `
 | 命令 | 说明 |
 |---|---|
 | `mongodb conn add <name> --host <host> [--port 27017] [--username U] [--password P] [--auth-source DB] [--database DB] [--tls] [--readonly] [--timeout 5s] [--set-default] [--uri mongodb://...]` | 新增连接。非 TTY 缺 `--host`（且无 `--uri`）报 `MISSING_ARGUMENT`；两者皆空且是 TTY 时走 huh 表单补全（其余字段只补全未显式给出的）。`--password` 明文传参会打 stderr 警告后以 `enc:v1:` 加密落盘；`--uri` 内含明文密码同样告警。无默认连接时自动设为默认 |
+| `mongodb conn set-passwd <name> [--password-stdin]` | 更新本地保存的连接密码，不修改服务端账号，默认掩码输入 |
 | `mongodb conn ls` | 列出连接（name / addr / user / authSource / database / tls / readonly / default 标记），不泄露密码 blob |
 | `mongodb conn show <name>` | 连接详情（不回显密码；`replicaSet` 仅在设置时展示） |
 | `mongodb conn rm <name> [--yes]` | 删除连接；非 TTY 必须 `--yes`，TTY 弹确认；同名 instance 无其他引用时级联删除，默认连接被删后自动重选 |
