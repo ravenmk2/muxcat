@@ -51,7 +51,7 @@ func TestRedisExecConfigRedaction(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer listener.Close()
+			defer func() { _ = listener.Close() }()
 			go func() {
 				for {
 					conn, err := listener.Accept()
@@ -75,7 +75,7 @@ func TestRedisExecConfigRedaction(t *testing.T) {
 
 // The test client sends single-line bulk strings for HELLO, CLIENT, PING and CONFIG.
 func serveConfigReply(conn net.Conn, protocol string) {
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	in := bufio.NewScanner(conn)
 	for in.Scan() {
@@ -85,7 +85,10 @@ func serveConfigReply(conn net.Conn, protocol string) {
 		}
 		var cmd string
 		for i := 0; i < n; i++ {
-			if !in.Scan() || !in.Scan() {
+			if !in.Scan() || !strings.HasPrefix(in.Text(), "$") {
+				return
+			}
+			if !in.Scan() {
 				return
 			}
 			if i == 0 {
