@@ -69,7 +69,7 @@ Use --stream jsonl or --stream tsv for incremental rows in text mode.
 Streams respect --limit, have no envelope, and may be partial on error.
 Result sets are capped by --limit (meta.truncated reports an
 early stop; --limit 0 disables the cap). NULL renders as NULL,
-BLOB columns as 0x hex. On a readonly connection (mode=ro)
+BLOB values (including expressions) as 0x hex. On a readonly connection (mode=ro)
 write statements are intercepted client-side and any remaining
 writes are rejected by SQLite as READONLY_VIOLATION.`,
 		Args: cli.ExactArgs(1, `"SQL"`, "sql"),

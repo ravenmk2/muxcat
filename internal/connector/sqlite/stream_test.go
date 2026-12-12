@@ -1,9 +1,48 @@
 package sqlite
 
 import (
+	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestBlobExpressionsAndMixedStorageClasses(t *testing.T) {
+	addConn(t, "demo", setupEnv(t))
+	// The same result column can contain both BLOB and TEXT values.
+	sql := `SELECT substr(X'0080FF', 2) AS value
+UNION ALL SELECT CAST('ok' AS BLOB)
+UNION ALL SELECT 'ok'
+UNION ALL SELECT X''
+UNION ALL SELECT ''
+UNION ALL SELECT NULL`
+	var env struct {
+		Data struct {
+			Rows [][]any `json:"rows"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(queryOK(t, sql, "--json")), &env); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]any{{"0x80FF"}, {"0x6F6B"}, {"ok"}, {"0x"}, {""}, {nil}}
+	if !reflect.DeepEqual(env.Data.Rows, want) {
+		t.Fatalf("unexpected JSON values: %q", env.Data.Rows)
+	}
+	if got := queryOK(t, sql, "--stream", "jsonl"); got != "[\"0x80FF\"]\n[\"0x6F6B\"]\n[\"ok\"]\n[\"0x\"]\n[\"\"]\n[null]\n" {
+		t.Fatalf("unexpected JSONL values: %q", got)
+	}
+	for _, flag := range []string{"--output", "--stream"} {
+		if got := queryOK(t, sql, flag, "tsv"); got != "value\n0x80FF\n0x6F6B\nok\n0x\n\nNULL\n" {
+			t.Fatalf("%s tsv: %q", flag, got)
+		}
+	}
+	for _, mode := range []string{"plain", "table"} {
+		got := queryOK(t, sql, "--output", mode)
+		if !strings.Contains(got, "0x80FF") || !strings.Contains(got, "0x6F6B") {
+			t.Fatalf("%s lost binary values: %q", mode, got)
+		}
+	}
+}
 
 func TestStreamAndPreflight(t *testing.T) {
 	path := setupEnv(t)

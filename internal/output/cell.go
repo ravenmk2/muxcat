@@ -15,10 +15,11 @@ import (
 // a per-connector opt-in: a nil *CellStyle on Result means the legacy
 // default formatting.
 type CellStyle struct {
-	NullText   string // rendering for SQL NULL, e.g. "NULL"; legacy default is ""
-	BinaryHex  bool   // binary-typed []byte -> 0x uppercase hex; legacy default false (raw string conversion)
-	DateLayout string // Go layout for time.Time on DATE columns, e.g. "2006-01-02"
-	TimeLayout string // Go layout for other time.Time, e.g. "2006-01-02 15:04:05.999999"
+	NullText       string // rendering for SQL NULL, e.g. "NULL"; legacy default is ""
+	BinaryHex      bool   // binary-typed []byte -> 0x uppercase hex; legacy default false (raw string conversion)
+	AllBytesBinary bool   // driver returns []byte exclusively for BLOB values, even without a declared column type
+	DateLayout     string // Go layout for time.Time on DATE columns, e.g. "2006-01-02"
+	TimeLayout     string // Go layout for other time.Time, e.g. "2006-01-02 15:04:05.999999"
 	// TimeTZLayout optionally overrides TimeLayout for timezone-aware
 	// temporal types (DatabaseTypeName containing "TZ", e.g. TIMESTAMPTZ);
 	// empty falls back to TimeLayout.
@@ -66,7 +67,7 @@ func (s *CellStyle) FormatCell(v any, dbType string, color bool) string {
 		}
 		return pal.Temporal.Render(val.Format(layout))
 	case []byte:
-		if s.BinaryHex && IsBinaryType(dbType) {
+		if s.BinaryHex && s.BytesAreBinary(dbType) {
 			return pal.Binary.Render(BinaryHex(val))
 		}
 		return pal.String.Render(string(val))
@@ -132,6 +133,12 @@ var binaryTypes = map[string]bool{
 	"TINYBLOB": true, "BLOB": true, "MEDIUMBLOB": true, "LONGBLOB": true,
 	"GEOMETRY": true, "BIT": true,
 	"BYTEA": true,
+}
+
+// BytesAreBinary is shared by row scanning and text rendering. Some SQL
+// drivers also use []byte for text, so only opt in for drivers that don't.
+func (s *CellStyle) BytesAreBinary(dbType string) bool {
+	return (s != nil && s.AllBytesBinary) || IsBinaryType(dbType)
 }
 
 // IsBinaryType reports whether a database type name is a binary type.

@@ -99,7 +99,7 @@ func ReadRows(cmd *cobra.Command, rs *sql.Rows, style *output.CellStyle) (*outpu
 	for i, ct := range types {
 		result.Columns[i] = ct.Name()
 		result.ColumnTypes[i] = ct.DatabaseTypeName()
-		binary[i] = output.IsBinaryType(result.ColumnTypes[i])
+		binary[i] = style.BytesAreBinary(result.ColumnTypes[i])
 	}
 	var encoder *json.Encoder
 	var writer *csv.Writer

@@ -58,7 +58,7 @@ SQLite 是 muxcat 的首个 connector，也是后续 connector 设计文档的�
 - 语句分流：跳过前导空白、括号与 `--` / `/* */` 注释后取首关键词（`firstKeyword`，与 mysql guard 同款词法）。首词为 `SELECT/PRAGMA/WITH/EXPLAIN/VALUES/TABLE` 走查询路径返回结果集；`INSERT/UPDATE/DELETE` 含 `RETURNING` 子句也走查询路径；其余走 Exec 路径返回 `rows_affected`（columns/rows 为空）。
 - 结果行数超过 `--limit`（默认 1000）时截断并置 `meta.truncated: true`（多读一行判断）；`--limit 0` 表示不截断。
 - envelope 的 `meta.connector` 恒为 `sqlite`，`meta.connection` 为实际连接名。
-- 值呈现与 mysql connector 一致（见 docs/connectors/mysql.md "值呈现规则"），由 sqlite connector 自行声明的同款 `CellStyle` 实现（独立实例，可分别演化）：`NULL` 渲染为 `NULL`（与空字符串可区分）；BLOB 列保留原始字节，文本模式渲染为 `0x` 大写 hex，`--json` 输出 `0x` hex 字符串。
+- SQLite 按每个值的实际类型区分 TEXT 和 BLOB，适用于表达式和同一列中混合存储的值。普通输出和流式输出都将 BLOB 编码为带 `0x` 前缀的大写十六进制字符串，空 BLOB 显示为 `0x`。空文本仍为空字符串，NULL 在文本模式显示为 `NULL`，在 JSON 和 JSONL 中为 `null`。
 
 ## readonly 实现
 
