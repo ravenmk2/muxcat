@@ -64,7 +64,7 @@ Nacos connector 通过 Nacos HTTP OpenAPI 接入，**同时支持 Nacos 2.x 与 
 | `nacos conn show <name>` | 连接详情；password 不回显（Value map 无 password 字段） |
 | `nacos conn rm <name> [--yes]` | 删除连接；非 TTY 必须 `--yes`，TTY 弹确认 |
 | `nacos conn default <name>` | 设为默认连接 |
-| `nacos conn test <name>` | 版本探测 +（有凭据则）登录，返回 `{ok, api_version: v2\|v3, server_version?, auth, latency_ms}`；server_version 取对应版本的 state 端点的 `version` 字段（best-effort，缺失不影响结论） |
+| `nacos conn test <name>` | 检查服务器可达性，有完整凭据时验证登录。返回 `{ok, api_version: v2\|v3, server_version?, auth, latency_ms}`。固定版本且匿名连接时，必须收到对应 state 端点的 HTTP 响应，连接失败或超时返回退出码 3。管理接口拒绝匿名访问仍表明服务可达，无法取得版本号时省略 `server_version`。 |
 
 ### config 组
 

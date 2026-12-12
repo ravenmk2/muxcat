@@ -571,6 +571,41 @@ func TestConnAddRejectsBadVersion(t *testing.T) {
 	}
 }
 
+func TestPinnedAnonymousConnTestRequiresResponse(t *testing.T) {
+	for _, version := range []string{"2", "3"} {
+		t.Run("v"+version, func(t *testing.T) {
+			setupEnv(t)
+			wantPath := "/nacos/v1/console/server/state"
+			if version == "3" {
+				wantPath = "/nacos/v3/admin/core/state"
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != wantPath {
+					t.Errorf("unexpected state endpoint: %s", r.URL.Path)
+				}
+				// Admin access may be denied even when anonymous reads work.
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte("s3cret"))
+			}))
+			t.Cleanup(server.Close)
+			if _, err := runMuxcat(t, "nacos", "conn", "add", "local", "--url", server.URL, "--version", version); err != nil {
+				t.Fatal(err)
+			}
+			env := runJSON(t, "nacos", "conn", "test", "local")
+			data := env["data"].(map[string]any)
+			if data["ok"] != true || data["api_version"] != "v"+version || data["auth"] != "anonymous" || data["server_version"] != nil {
+				t.Fatal("reachable server should not require a readable admin version")
+			}
+
+			server.Close()
+			out, err := runMuxcat(t, "nacos", "conn", "test", "local", "--json", "--timeout", "500ms")
+			if err == nil || output.ExitCode(err) != output.ExitConnect || out != "" {
+				t.Fatal("unreachable server must return a connection error without a success envelope")
+			}
+		})
+	}
+}
+
 func TestVersionAutoDetectV3(t *testing.T) {
 	setupEnv(t)
 	s := newNcServer(t, 3)

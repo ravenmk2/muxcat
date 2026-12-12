@@ -37,24 +37,24 @@ func looksLikeJSON(body []byte) bool {
 	return json.Unmarshal(body, &v) == nil
 }
 
-// serverVersion reads the server's version string, best-effort: a missing
-// or unparsable answer yields "" and never fails the caller.
-func (c *client) serverVersion(ctx context.Context) string {
+// probeState checks reachability and reads the optional version. An HTTP
+// error response still proves reachability (e.g. a protected admin API).
+func (c *client) probeState(ctx context.Context) (string, error) {
 	path := "/nacos/v1/console/server/state"
 	if c.version == 3 {
 		path = "/nacos/v3/admin/core/state"
 	}
 	r, err := c.send(ctx, http.MethodGet, path, nil, nil, nil)
 	if err != nil {
-		return ""
+		if r == nil {
+			return "", err
+		}
+		return "", nil
 	}
 	v, err := decodeData(r.body)
 	if err != nil {
-		return ""
+		return "", nil
 	}
-	m, ok := v.(map[string]any)
-	if !ok {
-		return ""
-	}
-	return strOf(m, "version")
+	m, _ := v.(map[string]any)
+	return strOf(m, "version"), nil
 }

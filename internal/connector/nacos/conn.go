@@ -335,8 +335,11 @@ func newConnDefaultCmd() *cobra.Command {
 func newConnTestCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "test <name>",
-		Short: "Test a connection (version detection + login when credentialed) and report latency",
-		Args:  cli.ExactArgs(1, "<name>", "name"),
+		Short: "Check server reachability, test configured credentials and report latency",
+		Long: `Test the connection and report its API version and latency. With a pinned
+version and anonymous access, the state endpoint must respond. Restricted
+access to the server version does not prevent anonymous connection tests.`,
+		Args: cli.ExactArgs(1, "<name>", "name"),
 		Example: `  muxcat nacos conn test local
   muxcat nacos conn test prod --json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -357,17 +360,19 @@ func newConnTestCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			// ensureReady runs version detection and, when the connection
-			// carries credentials, the login — the two things this test
-			// exists to confirm.
 			if err := cl.ensureReady(cmd.Context()); err != nil {
+				return err
+			}
+			// Auto-detection and login each confirm reachability. Without
+			// either, the state request is the only network operation.
+			serverVersion, err := cl.probeState(cmd.Context())
+			if err != nil && cl.versionPin != "auto" && !cl.hasCreds() {
 				return err
 			}
 			auth := "anonymous"
 			if cl.hasCreds() {
 				auth = "authenticated as " + cl.username
 			}
-			serverVersion := cl.serverVersion(cmd.Context())
 			latency := time.Since(start).Milliseconds()
 			value := map[string]any{
 				"ok":          true,
