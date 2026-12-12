@@ -171,7 +171,7 @@ MySQL connector（MySQL 5.7+ / 8.x），基于纯 Go 驱动 `github.com/go-sql-d
 ## readonly 双保险
 
 1. **客户端守卫（拨号前）**：readonly 连接的 SQL 先过首关键字白名单 `SELECT/SHOW/DESC/DESCRIBE/EXPLAIN/WITH/USE`（跳过前导空白、`(`、`--`/`#`/`/* */` 注释），其余一律在拨号前拦截，报 `READONLY_VIOLATION`（退出码 5）。**白名单不含 `SET`**——防止 `SET SESSION transaction_read_only=0` 自我解除。守卫是防误操作措施，不是安全边界。
-2. **服务端强制（拨号后）**：连接建立后执行 `SET SESSION transaction_read_only = 1`（MySQL 5.7 / MariaDB 报 1193 时自动回退旧变量名 `tx_read_only`）；服务端兜底错误 1290/1792/1836 归类为 `READONLY_VIOLATION`。
+2. **服务端强制**。连接池每次新建或替换物理连接时，先执行 `SET SESSION transaction_read_only = 1`。MySQL 5.7 / MariaDB 报 1193 时自动回退旧变量名 `tx_read_only`。初始化失败时关闭该连接，禁止在其上执行用户语句。服务端错误 1290/1792/1836 归类为 `READONLY_VIOLATION`。
 
 ## 错误码映射
 

@@ -6,7 +6,9 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"time"
@@ -45,8 +47,8 @@ Quickstart:
 
 A connection carries credentials (encrypted at rest, never echoed), an
 optional default database, and usage policies: a readonly connection
-passes read statements only (a client-side guard plus a server-side
-read-only session), and execute/kill are refused on it. Every
+passes read statements only (a client-side guard plus server-side
+read-only mode on every new session), and execute/kill are refused on it. Every
 invocation opens its own connection; statements are single-shot (no
 multi-statement scripts, no transactions).`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -117,7 +119,7 @@ func dsn(inst Instance, conn Connection, dbOverride string) (string, error) {
 
 // openDB opens a connection and verifies it with PING; failures are
 // classified (dial refused → CONNECT_FAILED, 1045 → AUTH_FAILED, ...). On
-// readonly connections the session is then forced read-only server-side.
+// readonly connections every session is initialized before its first use.
 func openDB(ctx context.Context, cfg *Config, conn Connection, dbOverride string) (*sql.DB, error) {
 	inst, err := cfg.instanceOf(conn)
 	if err != nil {
@@ -127,41 +129,53 @@ func openDB(ctx context.Context, cfg *Config, conn Connection, dbOverride string
 	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("mysql", d)
+	dialer, err := (gomysql.MySQLDriver{}).OpenConnector(d)
 	if err != nil {
-		return nil, output.NewError(output.CodeConnectFailed,
-			"failed to open database: "+err.Error(), "")
+		return nil, output.NewError(output.CodeConnectFailed, "failed to open database", "check the connection settings")
 	}
+	if conn.Readonly {
+		dialer = readonlyConnector{dialer}
+	}
+	db := sql.OpenDB(dialer)
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
 		return nil, classifyErr(err, "failed to connect to "+addr(inst))
 	}
-	if conn.Readonly {
-		if err := enforceReadonly(ctx, db); err != nil {
-			_ = db.Close()
-			return nil, err
-		}
-	}
 	return db, nil
+}
+
+// SET SESSION belongs to a physical connection. Initialize replacements
+// too, including connections opened by database/sql after ErrBadConn.
+type readonlyConnector struct{ driver.Connector }
+
+func (c readonlyConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.Connector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	exec, ok := conn.(driver.ExecerContext)
+	if !ok {
+		_ = conn.Close()
+		return nil, errors.New("driver cannot initialize a read-only session")
+	}
+	if err := enforceReadonly(ctx, exec); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("failed to enforce the read-only session: %w", err)
+	}
+	return conn, nil
 }
 
 // enforceReadonly forces the session read-only server-side. MySQL 5.7 and
 // MariaDB name the variable tx_read_only (MySQL 8.0 renamed it to
 // transaction_read_only), so an ER_UNKNOWN_SYSTEM_VARIABLE (1193) retries
-// with the legacy name; any other failure is classified.
-func enforceReadonly(ctx context.Context, db *sql.DB) error {
-	_, err := db.ExecContext(ctx, "SET SESSION transaction_read_only = 1")
-	if err == nil {
-		return nil
-	}
+// with the legacy name.
+func enforceReadonly(ctx context.Context, exec driver.ExecerContext) error {
+	_, err := exec.ExecContext(ctx, "SET SESSION transaction_read_only = 1", nil)
 	var myErr *gomysql.MySQLError
 	if errors.As(err, &myErr) && myErr.Number == 1193 {
-		_, err = db.ExecContext(ctx, "SET SESSION tx_read_only = 1")
+		_, err = exec.ExecContext(ctx, "SET SESSION tx_read_only = 1", nil)
 	}
-	if err != nil {
-		return classifyErr(err, "failed to enforce the read-only session")
-	}
-	return nil
+	return err
 }
 
 // queryTimeout resolves the command timeout: the connection-level timeout
