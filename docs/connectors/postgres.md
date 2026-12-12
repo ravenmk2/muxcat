@@ -82,7 +82,8 @@ PostgreSQL connector（PG 12+，已在 16 / 17 / 18 实测），基于纯 Go 驱
 }
 ```
 
-- 语句按首关键词分流（大小写不敏感，跳过前导空白、`(`、`--`/`/* */` 注释）：`SELECT/WITH/TABLE/VALUES/EXPLAIN/SHOW` 走查询路径返回结果集；其余走 Exec 路径返回 `rows_affected`（columns/rows 为空）。注意 `WITH ... UPDATE/DELETE` 等可写 CTE 会按首关键词 `WITH` 被分入查询路径（已知限制）。
+- 分流时跳过前导空白、左括号和注释。以 `SELECT/TABLE/VALUES/EXPLAIN/SHOW` 开头的语句返回结果集。其余语句走 Exec 路径，返回 `rows_affected`。
+- 单条 `WITH` 语句按最外层操作分流。例如 `WITH … SELECT` 返回结果集，`WITH … UPDATE` 和 `WITH … DELETE` 默认报告影响行数。最外层有 `RETURNING` 时仍返回结果集。例如 `WITH moved AS (DELETE FROM tasks RETURNING id) INSERT INTO archive SELECT id FROM moved` 返回插入行数，内部的 `RETURNING` 仅供外层语句使用。没有结果集的写操作会在执行前拒绝 `--stream`。
 - 结果行数超过 `--limit`（默认 1000）时截断并置 `meta.truncated: true`（多读一行判断）；`--limit 0` 表示不截断。
 - envelope 的 `meta.connector` 恒为 `postgres`，`meta.connection` 为实际连接名。
 - `type` 取 `ColumnTypes().DatabaseTypeName()`（pgx stdlib 返回大写型名：`INT4`、`NUMERIC`、`TIMESTAMPTZ`、`BYTEA`、数组为 `_TEXT` 形式）；`NULL` 输出为 null；bytea 列输出 `0x` 大写 hex 字符串（见下"值呈现规则"）。
@@ -221,7 +222,7 @@ muxcat postgres query -c ro "DROP TABLE users"      # READONLY_VIOLATION（拨�
 
 ## 已知限制
 
-- 查询/Exec 分流靠首关键词启发式，`WITH ... UPDATE/DELETE` 等可写 CTE 会被分入查询路径。
+- `WITH` 分流采用词法判断，无法识别外层操作时仍按查询处理。
 - 单语句限制；无事务接口。`COPY ... FROM STDIN` 走 Exec 会因无数据流而报错（归类 `QUERY_ERROR`）。
 - 无参 `schema` 的列类型取自 `information_schema`（varchar/numeric 已拼回长度与精度修饰符）；单表 describe 用 `pg_catalog.format_type` 输出完整类型。
 - 数组值以 PG 数组字面量文本呈现（`{a,b,c}`），不做元素级结构化。

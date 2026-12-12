@@ -60,7 +60,7 @@ muxcat 是一个面向基础设施后端的统一命令行客户端：以内置 
 - degraded result（携带部分数据的失败）：命令可产出部分结果仍以错误结束（如 `etcd endpoint status` 部分 endpoint 失败）。实现：`cli.RenderPartial` —— 文本模式先正常渲染部分结果到 stdout、再返回错误由 stderr 输出 `Error:`/`Hint:`；JSON 模式不渲染，把 `Result.Payload()` 挂到 `*output.Error.Data`，root 的 exitError 将其写入 failure envelope 的 `data`（ok:false + data + error）。
 
 - 命令执行前解析输出模式及全局限制，拒绝负数 `--limit` 和非正 `--timeout`。失败和成功共用输出模式，部分失败保留 `meta`。命令执行期间复用本次读取的默认值，修改输出默认值后按新值渲染。
-- MySQL、Postgres 和 SQLite 的 `query` 共享结果扫描及 DML 输出。对有结果集的语句，可选 `--stream jsonl`（每行一个数组，按原列序保留同名列）或 `--stream tsv`（含表头，特殊字符按带引号的制表分隔格式转义）。流式输出遵循 `--limit`，没有 envelope，错误时可能已有部分输出。JSON 默认模式可显式用 `--output plain` 覆盖。
+- MySQL、Postgres 和 SQLite 的 `query` 共享结果扫描及 DML 输出。单条 `WITH` 语句按最外层操作和 `RETURNING` 子句判断是否返回结果集，流式参数校验和执行共用该判断。对有结果集的语句，可选 `--stream jsonl`（每行一个数组，按原列序保留同名列）或 `--stream tsv`（含表头，特殊字符按带引号的制表分隔格式转义）。流式输出遵循 `--limit`，没有 envelope，错误时可能已有部分输出。JSON 默认模式可显式用 `--output plain` 覆盖。
 - Elasticsearch、OpenObserve、RabbitMQ、Jenkins、EMQX、Nacos 的 HTTP 响应体上限为 64 MiB。超限返回 `QUERY_ERROR`，不返回截断内容。涉及写入的请求需先核对服务端结果再决定是否重试。
 
 ## 退出码与错误码

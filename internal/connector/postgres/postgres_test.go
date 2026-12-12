@@ -282,6 +282,19 @@ func TestQueryTimeout(t *testing.T) {
 	}
 }
 
+func TestCTEWrite(t *testing.T) {
+	const sql = "WITH moved AS (DELETE FROM tasks RETURNING id) INSERT INTO archive SELECT id FROM moved"
+	if isQuery(sql) || !isQuery(sql+" RETURNING id") {
+		t.Fatal("only the outer RETURNING produces rows")
+	}
+	setupEnv(t)
+	addConn(t, "demo")
+	_, err := runMuxcat(t, "postgres", "query", sql, "--stream", "jsonl")
+	if err == nil || output.ToError(err).Code != output.CodeUnsupportedOperation {
+		t.Fatalf("expected stream rejection before dialing, got %v", err)
+	}
+}
+
 func TestIsQuery(t *testing.T) {
 	for _, q := range []string{"SELECT 1", "show all", "  /* c */ WITH x AS (SELECT 1) SELECT * FROM x", "TABLE t", "VALUES (1)"} {
 		if !isQuery(q) {

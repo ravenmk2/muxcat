@@ -55,7 +55,8 @@ SQLite 是 muxcat 的首个 connector，也是后续 connector 设计文档的�
 }
 ```
 
-- 语句分流：跳过前导空白、括号与 `--` / `/* */` 注释后取首关键词（`firstKeyword`，与 mysql guard 同款词法）。首词为 `SELECT/PRAGMA/WITH/EXPLAIN/VALUES/TABLE` 走查询路径返回结果集；`INSERT/UPDATE/DELETE` 含 `RETURNING` 子句也走查询路径；其余走 Exec 路径返回 `rows_affected`（columns/rows 为空）。
+- 分流时跳过前导空白、左括号和注释。以 `SELECT/PRAGMA/EXPLAIN/VALUES/TABLE` 开头的语句返回结果集，带 `RETURNING` 的 `INSERT/UPDATE/DELETE` 也返回结果集。其余语句走 Exec 路径，返回 `rows_affected`。
+- 单条 `WITH` 语句按最外层操作分流。例如 `WITH … SELECT` 返回结果集，`WITH … UPDATE` 和 `WITH … DELETE` 默认报告影响行数。最外层有 `RETURNING` 时仍返回结果集。没有结果集的写操作会在执行前拒绝 `--stream`。
 - 结果行数超过 `--limit`（默认 1000）时截断并置 `meta.truncated: true`（多读一行判断）；`--limit 0` 表示不截断。
 - envelope 的 `meta.connector` 恒为 `sqlite`，`meta.connection` 为实际连接名。
 - SQLite 按每个值的实际类型区分 TEXT 和 BLOB，适用于表达式和同一列中混合存储的值。普通输出和流式输出都将 BLOB 编码为带 `0x` 前缀的大写十六进制字符串，空 BLOB 显示为 `0x`。空文本仍为空字符串，NULL 在文本模式显示为 `NULL`，在 JSON 和 JSONL 中为 `null`。
@@ -86,5 +87,5 @@ SQLite 原生行为是打开不存在的文件时静默创建空库，路径打�
 
 ## 已知限制
 
-- 分流靠启发式：字符串字面量内含单词 `returning` 的写语句会被误判走查询路径（语句仍执行，`rows_affected` 报 0）；`WITH ... INSERT/DELETE` 等 CTE 写语句走查询路径。
+- 不以 `WITH` 开头的写语句仍用正则判断 `RETURNING`，字符串中的同名单词也可能触发查询路径，此时 `rows_affected` 报 0。无法识别外层操作的 `WITH` 仍按查询处理。
 - 单连接串行执行；未暴露事务与多语句脚本接口。

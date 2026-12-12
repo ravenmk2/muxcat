@@ -231,6 +231,19 @@ func TestQueryTimeout(t *testing.T) {
 	}
 }
 
+func TestCTEWrite(t *testing.T) {
+	const sql = "# tasks\nWITH pending AS (SELECT id FROM tasks) UPDATE tasks JOIN pending USING (id) SET done=1"
+	if isQuery(sql) {
+		t.Fatal("WITH ... UPDATE should report rows_affected")
+	}
+	setupEnv(t)
+	addConn(t, "demo")
+	_, err := runMuxcat(t, "mysql", "query", sql, "--stream", "tsv")
+	if err == nil || output.ToError(err).Code != output.CodeUnsupportedOperation {
+		t.Fatalf("expected stream rejection before dialing, got %v", err)
+	}
+}
+
 func TestIsQuery(t *testing.T) {
 	for _, q := range []string{"SELECT 1", "show tables", "  /* c */ WITH x AS (SELECT 1) SELECT * FROM x", "DESC t"} {
 		if !isQuery(q) {

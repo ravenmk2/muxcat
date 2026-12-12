@@ -402,7 +402,29 @@ func TestFirstKeyword(t *testing.T) {
 	}
 }
 
-func TestIsQuery(t *testing.T) {
+func TestCTEWrite(t *testing.T) {
+	addConn(t, "demo", setupEnv(t))
+	queryOK(t, "CREATE TABLE tasks(id INTEGER PRIMARY KEY, done INTEGER)")
+	queryOK(t, "INSERT INTO tasks VALUES (1,0),(2,0)")
+	const update = "WITH pending AS (SELECT id FROM tasks WHERE done=0) UPDATE tasks SET done=1 WHERE id IN (SELECT id FROM pending)"
+	for _, format := range []string{"jsonl", "tsv"} {
+		_, err := runMuxcat(t, "sqlite", "query", update, "--stream", format)
+		if err == nil || output.ToError(err).Code != output.CodeUnsupportedOperation {
+			t.Fatalf("--stream %s: got %v, want unsupported operation", format, err)
+		}
+	}
+	// Both rows must still be pending after stream validation.
+	got := queryOK(t, update+"; -- RETURNING id", "--json")
+	if !strings.Contains(got, `"rows_affected": 2`) {
+		t.Fatalf("expected two updates: %s", got)
+	}
+	const del = "WITH finished AS (SELECT id FROM tasks WHERE done=1) DELETE FROM tasks WHERE id=(SELECT min(id) FROM finished) RETURNING id"
+	if got := queryOK(t, del+"; /* end */", "--stream", "jsonl"); got != "[1]\n" {
+		t.Fatalf("DELETE RETURNING: %q", got)
+	}
+}
+
+func TestRouteSQL(t *testing.T) {
 	cases := map[string]bool{
 		"SELECT 1":                             true,
 		"-- c\nSELECT 1":                       true,
@@ -419,8 +441,8 @@ func TestIsQuery(t *testing.T) {
 		"": false,
 	}
 	for in, want := range cases {
-		if got := isQuery(in); got != want {
-			t.Errorf("isQuery(%q) = %v, want %v", in, got, want)
+		if _, got := routeSQL(in); got != want {
+			t.Errorf("routeSQL(%q) = %v, want %v", in, got, want)
 		}
 	}
 }

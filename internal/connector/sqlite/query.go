@@ -18,7 +18,7 @@ import (
 // path (returning a result set); everything else goes to the Exec path and
 // reports rows_affected.
 var queryVerbs = map[string]bool{
-	"SELECT": true, "PRAGMA": true, "WITH": true,
+	"SELECT": true, "PRAGMA": true,
 	"EXPLAIN": true, "VALUES": true, "TABLE": true,
 }
 
@@ -28,16 +28,19 @@ var queryVerbs = map[string]bool{
 // effect is the query path reporting rows_affected as 0).
 var returningRe = regexp.MustCompile(`(?i)\bRETURNING\b`)
 
-func isQuery(sqlText string) bool {
+func routeSQL(sqlText string) (string, bool) {
 	kw := firstKeyword(sqlText)
+	if kw == "WITH" {
+		return sqlutil.RouteCTE(sqlText, sqlutil.SQLite)
+	}
 	if queryVerbs[kw] {
-		return true
+		return sqlText, true
 	}
 	switch kw {
 	case "INSERT", "UPDATE", "DELETE":
-		return returningRe.MatchString(sqlText)
+		return sqlText, returningRe.MatchString(sqlText)
 	}
-	return false
+	return sqlText, false
 }
 
 // resolveTarget loads the config and resolves a connection from
@@ -59,11 +62,11 @@ func newQueryCmd() *cobra.Command {
 		Use:   `query "SQL"`,
 		Short: "Execute SQL (SELECT-like statements return a result set, others report rows_affected)",
 		Long: `Execute one SQL statement. A statement leading with
-SELECT/PRAGMA/WITH/EXPLAIN/VALUES/TABLE returns a result set, as
+SELECT/PRAGMA/EXPLAIN/VALUES/TABLE returns a result set, as
 does INSERT/UPDATE/DELETE ... RETURNING; anything else runs via
-Exec and reports rows_affected. Leading comments and parentheses
-are skipped when routing (known limitation: a string literal
-containing the word "returning" trips the RETURNING heuristic).
+Exec and reports rows_affected. For WITH, the outer statement and
+its RETURNING clause determine the result. Without WITH, the word
+"returning" in a string literal can trigger result set handling.
 
 Use --stream jsonl or --stream tsv for incremental rows in text mode.
 Streams respect --limit, have no envelope, and may be partial on error.
@@ -86,7 +89,8 @@ writes are rejected by SQLite as READONLY_VIOLATION.`,
 			if err := guardQuery(conn, args[0]); err != nil {
 				return err
 			}
-			if err := sqlutil.CheckStream(cmd, isQuery(args[0])); err != nil {
+			sqlText, returnsRows := routeSQL(args[0])
+			if err := sqlutil.CheckStream(cmd, returnsRows); err != nil {
 				return err
 			}
 			timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
@@ -101,10 +105,10 @@ writes are rejected by SQLite as READONLY_VIOLATION.`,
 			}
 			defer func() { _ = db.Close() }()
 
-			if isQuery(args[0]) {
-				return runRows(cmd, ctx, db, name, args[0], start)
+			if returnsRows {
+				return runRows(cmd, ctx, db, name, sqlText, start)
 			}
-			return runExec(cmd, ctx, db, name, args[0], start)
+			return runExec(cmd, ctx, db, name, sqlText, start)
 		},
 	}
 	sqlutil.StreamFlag(c)

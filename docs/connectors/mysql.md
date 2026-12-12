@@ -80,7 +80,8 @@ MySQL connector（MySQL 5.7+ / 8.x），基于纯 Go 驱动 `github.com/go-sql-d
 }
 ```
 
-- 语句按首关键词分流（大小写不敏感，跳过前导空白、`(`、`--`/`#`/`/* */` 注释）：`SELECT/SHOW/DESC/DESCRIBE/EXPLAIN/WITH/VALUES/TABLE` 走查询路径返回结果集；其余走 Exec 路径返回 `rows_affected`（columns/rows 为空）。注意 `WITH ... UPDATE/DELETE` 等可写 CTE 会按首关键词 `WITH` 被分入查询路径（已知限制）。
+- 分流时跳过前导空白、左括号和注释。以 `SELECT/SHOW/DESC/DESCRIBE/EXPLAIN/VALUES/TABLE` 开头的语句返回结果集。其余语句走 Exec 路径，返回 `rows_affected`。
+- 单条 `WITH` 语句按最外层操作分流。例如 `WITH … SELECT` 返回结果集，`WITH … UPDATE` 和 `WITH … DELETE` 默认报告影响行数。没有结果集的写操作会在执行前拒绝 `--stream`。
 - 结果行数超过 `--limit`（默认 1000）时截断并置 `meta.truncated: true`（多读一行判断）；`--limit 0` 表示不截断。
 - envelope 的 `meta.connector` 恒为 `mysql`，`meta.connection` 为实际连接名。
 - `type` 取 `ColumnTypes().DatabaseTypeName()`；`NULL` 输出为 null；二进制列输出 `0x` 大写 hex 字符串（见下"值呈现规则"）。
@@ -204,6 +205,6 @@ muxcat mysql query -c ro "DROP TABLE users"      # READONLY_VIOLATION（拨号�
 
 ## 已知限制
 
-- 查询/Exec 分流靠首关键词启发式，`WITH ... UPDATE/DELETE` 等可写 CTE 会被分入查询路径。
+- `WITH` 分流采用词法判断，无法识别外层操作时仍按查询处理。
 - 未启用多语句脚本（`MultiStatements=false`）；无事务接口。
 - 单连接串行执行；每次命令新建并关闭连接池。

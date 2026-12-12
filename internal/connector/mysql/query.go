@@ -22,11 +22,16 @@ import (
 // reports rows_affected.
 var queryVerbs = map[string]bool{
 	"SELECT": true, "SHOW": true, "DESC": true, "DESCRIBE": true,
-	"EXPLAIN": true, "WITH": true, "VALUES": true, "TABLE": true,
+	"EXPLAIN": true, "VALUES": true, "TABLE": true,
 }
 
 func isQuery(sqlText string) bool {
-	return queryVerbs[firstKeyword(sqlText)]
+	kw := firstKeyword(sqlText)
+	if kw == "WITH" {
+		_, rows := sqlutil.RouteCTE(sqlText, sqlutil.MySQL)
+		return rows
+	}
+	return queryVerbs[kw]
 }
 
 // stdinIsTTY reports whether stdin is a terminal; a variable so tests can
@@ -59,9 +64,9 @@ func newQueryCmd() *cobra.Command {
 		Short: "Execute SQL (SELECT-like statements return a result set, others report rows_affected)",
 		Long: `Execute one SQL statement. The statement comes from the positional
 argument, --file <path>, --file - (stdin), or a piped stdin. A
-statement leading with SELECT/SHOW/DESC/DESCRIBE/EXPLAIN/WITH/
-VALUES/TABLE returns a result set; anything else runs via Exec and
-reports rows_affected.
+statement leading with SELECT/SHOW/DESC/DESCRIBE/EXPLAIN/VALUES/TABLE
+returns a result set. For WITH, the outer statement determines the
+result. Writes report rows_affected.
 
 Use --stream jsonl or --stream tsv for incremental rows in text mode.
 Streams respect --limit, have no envelope, and may be partial on error.
@@ -88,7 +93,8 @@ Multi-statement scripts are not supported.`,
 			if err := guardQuery(conn, sqlText); err != nil {
 				return err
 			}
-			if err := sqlutil.CheckStream(cmd, isQuery(sqlText)); err != nil {
+			returnsRows := isQuery(sqlText)
+			if err := sqlutil.CheckStream(cmd, returnsRows); err != nil {
 				return err
 			}
 			timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
@@ -103,7 +109,7 @@ Multi-statement scripts are not supported.`,
 			}
 			defer func() { _ = db.Close() }()
 
-			if isQuery(sqlText) {
+			if returnsRows {
 				return runRows(cmd, ctx, db, name, sqlText, start)
 			}
 			return runExec(cmd, ctx, db, name, sqlText, start)
