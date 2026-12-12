@@ -2,6 +2,7 @@
 package httpclient
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -10,6 +11,19 @@ import (
 )
 
 const maxBody = 64 << 20
+
+// CheckLoginStatus deliberately takes no response body. Even an error
+// response from a login endpoint may contain a token or echoed password.
+func CheckLoginStatus(status int) error {
+	if status >= 200 && status < 300 {
+		return nil
+	}
+	message := fmt.Sprintf("login failed (HTTP %d)", status)
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return output.NewError(output.CodeAuthFailed, message, "check the connection's username/password")
+	}
+	return output.NewError(output.CodeQueryError, message, "check the server URL and login endpoint")
+}
 
 // ReadBody reads one byte past the cap so a short response cannot be
 // confused with a truncated one. The caller owns the response body.

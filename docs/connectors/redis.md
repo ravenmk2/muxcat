@@ -69,7 +69,7 @@ Redis connector 接入 Redis standalone 实例（Redis 6+，含 Redis 8），驱
 | `redis smembers <key>` | — | 单列 `member` |
 | `redis zrange <key> <start> <stop>` | `--rev` | columns `member, score`（默认带 score） |
 
-写操作（HSET/LPUSH/SADD/ZADD 等）与未覆盖的命令统一走 `redis exec` 直通。
+写操作（HSET/LPUSH/SADD/ZADD 等）与未覆盖的命令统一走 `redis exec` 直通。`exec CONFIG GET` 与 `config get` 对 requirepass 和 masterauth 使用相同的脱敏规则，非空值显示为 `***`，空值保留。
 
 ### Lua 与配置读取
 

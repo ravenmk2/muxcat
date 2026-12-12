@@ -60,7 +60,8 @@ requests use HTTP Basic (no login round-trip, preferred); otherwise the
 dashboard pair lazily exchanges for a bearer JWT (POST /api/v5/login,
 cached in memory only, re-login once on 401). password and apiSecret are
 stored encrypted (enc:v1:) and never echoed. readonly connections block
-write operations (pub, client kick, banned add/rm, retained rm).`,
+write operations (pub, client kick, banned add/rm, retained rm).
+Login errors omit the response body to protect credentials.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
 		},
@@ -189,13 +190,8 @@ func (c *client) login(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if r.status == http.StatusUnauthorized || r.status == http.StatusForbidden {
-		return output.NewError(output.CodeAuthFailed,
-			fmt.Sprintf("login failed (HTTP %d): %s", r.status, errDetail(r.body)),
-			"check the connection's username/password")
-	}
-	if r.status < 200 || r.status >= 300 {
-		return classifyStatus(r.status, r.body)
+	if err := httpclient.CheckLoginStatus(r.status); err != nil {
+		return err
 	}
 	var v struct {
 		Token   string `json:"token"`
@@ -203,7 +199,7 @@ func (c *client) login(ctx context.Context) error {
 	}
 	if err := json.Unmarshal(r.body, &v); err != nil || v.Token == "" {
 		return output.NewError(output.CodeQueryError,
-			"login response has no token: "+truncate(string(r.body), 512), "")
+			"invalid login response or missing token", "")
 	}
 	c.token = v.Token
 	c.version = v.Version
@@ -358,7 +354,7 @@ func unwrapURL(e *url.Error) string {
 
 // classifyStatus maps a non-2xx status to a structured error. 401/403 is
 // normally handled by the send path with a credential-specific hint; this
-// is the fallback (e.g. the login endpoint itself).
+// is the fallback for other API requests.
 func classifyStatus(status int, body []byte) *output.Error {
 	switch status {
 	case http.StatusUnauthorized, http.StatusForbidden:

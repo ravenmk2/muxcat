@@ -134,6 +134,7 @@ The connector's interception rules apply: a readonly connection allows
 read commands only, dangerous commands (FLUSHALL, CONFIG SET, ...)
 require a connection with allowDangerous, and SELECT is always blocked
 — pass --db n instead (each invocation uses its own connection).
+CONFIG GET masks non-empty requirepass and masterauth values as ***.
 
 Flags must come before positional arguments; everything after the
 command name is passed through (negative arguments like 0 -1 work).`,
@@ -175,6 +176,9 @@ command name is passed through (negative arguments like 0 -1 work).`,
 			}
 			if err != nil {
 				return classifyErr(err, "command failed")
+			}
+			if strings.EqualFold(args[0], "CONFIG") && subcommand(cmdArgs[1:]) == "GET" {
+				maskConfigReply(v)
 			}
 			r, truncated := renderReply(v, binary, maxBytes)
 			return cli.RenderResult(cmd, replyResult(r, highlightFlag(cmd)), meta(cfg, conn, name, start, truncated))
@@ -1170,8 +1174,29 @@ var sensitiveConfigFields = map[string]bool{
 // maskConfigValue masks credential-bearing config values. An empty value
 // stays empty so it remains possible to tell whether a credential is set.
 func maskConfigValue(field, value string) string {
-	if sensitiveConfigFields[field] && value != "" {
+	if sensitiveConfigFields[strings.ToLower(field)] && value != "" {
 		return "***"
 	}
 	return value
+}
+
+// Mask before renderReply truncates field names or encodes binary values.
+// CONFIG GET returns alternating strings in RESP2 and a map in RESP3.
+func maskConfigReply(v any) {
+	switch fields := v.(type) {
+	case []any:
+		for i := 0; i+1 < len(fields); i += 2 {
+			field, _ := fields[i].(string)
+			if value, ok := fields[i+1].(string); ok {
+				fields[i+1] = maskConfigValue(field, value)
+			}
+		}
+	case map[any]any:
+		for k, raw := range fields {
+			field, _ := k.(string)
+			if value, ok := raw.(string); ok {
+				fields[k] = maskConfigValue(field, value)
+			}
+		}
+	}
 }

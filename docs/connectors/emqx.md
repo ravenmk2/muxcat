@@ -116,6 +116,8 @@ v1 命令集内所有端点两对凭据均可用；仅 `/api_key`、`/users` 管
 
 ## 错误映射
 
+登录失败或响应格式异常时，错误信息不包含登录响应正文，避免回显密码或令牌。
+
 | 场景 | 错误码 | 退出码 |
 |---|---|---|
 | HTTP 401 / 403 | `AUTH_FAILED`（hint 按所用凭据区分：apiKey/apiSecret 或 dashboard username/password） | 4 |

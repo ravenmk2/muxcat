@@ -57,7 +57,8 @@ and 3.x client-side reads work anonymously), a working namespace
 (default public, overridable per command with --namespace or its --ns
 alias) and policies: readonly blocks config publish/delete. Beyond
 reads, the connector covers config publish/delete and a config watch
-that follows changes (long-polling on 2.x, md5 polling on 3.x).`,
+that follows changes (long-polling on 2.x, md5 polling on 3.x).
+Login errors omit the response body to protect credentials.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
 		},
@@ -183,15 +184,8 @@ func (c *client) login(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if r.status == http.StatusUnauthorized || r.status == http.StatusForbidden {
-		// Both versions answer a wrong password with 403 and the
-		// misleading "User not found!" text, so classify by status only.
-		return output.NewError(output.CodeAuthFailed,
-			fmt.Sprintf("login failed (HTTP %d): %s", r.status, errDetail(r.body)),
-			"check the connection's username/password")
-	}
-	if r.status < 200 || r.status >= 300 {
-		return classifyStatus(r.status, r.body)
+	if err := httpclient.CheckLoginStatus(r.status); err != nil {
+		return err
 	}
 	var v struct {
 		AccessToken string `json:"accessToken"`
@@ -199,7 +193,7 @@ func (c *client) login(ctx context.Context) error {
 	}
 	if err := json.Unmarshal(r.body, &v); err != nil || v.AccessToken == "" {
 		return output.NewError(output.CodeQueryError,
-			"login response has no accessToken: "+truncate(string(r.body), 512), "")
+			"invalid login response or missing accessToken", "")
 	}
 	c.token = v.AccessToken
 	ttl := v.TokenTTL

@@ -26,6 +26,7 @@ Nacos connector 通过 Nacos HTTP OpenAPI 接入，**同时支持 Nacos 2.x 与 
 - `instances`：名字 → `{url, version?}`。url 是**服务器根地址**（不含 `/nacos` context path），必须含 scheme（`http`/`https`），**不得内嵌 user:password@**（违反报 `CONFIG_INVALID`）。`version` 为服务端大版本钉选：`auto`（默认，首次使用时探测）/ `2` / `3`。
 - `connections`：名字 → `{instance, username?, password?, namespace?, readonly?, timeout?}`。`password` 以 `enc:v1:` 加密落盘，永不在输出中回显；`namespace` 默认 `public`，数据命令可用 `--namespace`（别名 `--ns`）逐命令覆盖，两者同时设置时 `--namespace` 优先；`timeout` 覆盖全局 `--timeout`。
 - **凭据可选**：2.x 默认不鉴权、3.x client 面只读端点免认证，因此无凭据连接合法——仅当 username+password 同时配置时才登录。
+- 登录失败或响应格式异常时，错误信息不包含登录响应正文，避免回显密码或令牌。
 - `conn add <name>` 同名创建 instance 与 connection；`conn rm` 删除连接时，同名 instance 无其他引用则一并删除。
 
 ## 版本适配机制
