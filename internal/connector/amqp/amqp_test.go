@@ -426,7 +426,7 @@ func TestValidateProps(t *testing.T) {
 	good := map[string]any{
 		"message_id": "m-1", "correlation_id": "c-1", "content_type": "text/plain",
 		"content_encoding": "utf-8", "reply_to": "rq", "type": "event",
-		"expiration": "60000", "priority": float64(5), "timestamp": float64(1700000000),
+		"expiration": "60000", "priority": int64(5), "timestamp": float64(1700000000),
 		"user_id": "admin", "app_id": "myapp",
 	}
 	if err := validateProps(good); err != nil {
@@ -437,7 +437,7 @@ func TestValidateProps(t *testing.T) {
 		props map[string]any
 	}{
 		{"unknown key", map[string]any{"bogus": 1}},
-		{"priority range", map[string]any{"priority": float64(300)}},
+		{"priority range", map[string]any{"priority": int64(300)}},
 		{"priority type", map[string]any{"priority": "high"}},
 		{"timestamp type", map[string]any{"timestamp": true}},
 		{"timestamp bad string", map[string]any{"timestamp": "yesterday"}},
@@ -587,5 +587,24 @@ func TestBrokenConfigReportsProtocol(t *testing.T) {
 	}
 	if !strings.Contains(output.ToError(err).Message, `"x"`) {
 		t.Errorf("error should name the offending instance: %v", err)
+	}
+}
+
+func TestIntegerArguments(t *testing.T) {
+	args, err := parseJSONArg("--args", `{"nested":{"values":[9007199254740993,1.5]},"x-max-length-bytes":9223372036854775807}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := args["nested"].(map[string]any)["values"].([]any)
+	if values[0] != int64(9007199254740993) || values[1] != 1.5 || args["x-max-length-bytes"] != int64(9223372036854775807) {
+		t.Fatal(args)
+	}
+	if err := table091(args).Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{`{"n":9223372036854775808}`, `{"n":1} {}`, "null"} {
+		if _, err := parseJSONArg("--args", s); err == nil {
+			t.Fatal("accepted", s)
+		}
 	}
 }

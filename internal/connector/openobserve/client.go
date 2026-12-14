@@ -83,6 +83,7 @@ func meta(connName string, start time.Time, truncated bool) output.Meta {
 // holds the decrypted credential and lives in memory only; it is never
 // written to any output channel.
 type client struct {
+	read     httpclient.ReadConfig
 	baseURL  string
 	username string
 	password string
@@ -116,6 +117,8 @@ func newClient(cfg *Config, conn Connection, timeout time.Duration) (*client, er
 		}
 		c.password = string(plain)
 	}
+	c.read.Connector = "openobserve"
+	c.read.Secrets = func() []string { return []string{httpclient.BasicCredential(c.username, c.password), c.password} }
 	return c, nil
 }
 
@@ -144,9 +147,16 @@ type response struct {
 // structured errors. path is appended to the instance base URL verbatim
 // (it carries the /api/{org}/... prefix).
 func (c *client) do(ctx context.Context, method, path string, body []byte) (*response, error) {
+	if method == http.MethodGet || method == http.MethodHead {
+		return c.readRequest(ctx, method, path, body, "")
+	}
+	return c.doOnce(ctx, method, path, body)
+}
+
+func (c *client) doOnce(ctx context.Context, method, path string, body []byte) (*response, error) {
 	r, err := c.exchange(ctx, method, path, body)
 	if err != nil {
-		return nil, err
+		return r, err
 	}
 	if r.status < 200 || r.status >= 300 {
 		return r, classifyStatus(r.status, r.body)
@@ -175,19 +185,15 @@ func (c *client) exchange(ctx context.Context, method, path string, body []byte)
 	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return nil, classifyHTTPErr(err)
+		return nil, httpclient.TransportError(classifyHTTPErr(err), err, method == http.MethodGet || method == http.MethodHead || method == http.MethodPost && strings.HasSuffix(path, "/_search"))
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, err := httpclient.ReadBody(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return &response{status: resp.StatusCode, headers: httpclient.FlattenHeaders(resp.Header), body: raw}, nil
+	r := &response{status: resp.StatusCode, headers: httpclient.FlattenHeaders(resp.Header)}
+	r.body, err = httpclient.ReadBody(resp.Body)
+	return r, err
 }
 
-// classifyHTTPErr maps transport-level errors to muxcat error codes. The
-// error text may contain the request URL but never credentials (basic auth
-// travels in the header, and the base URL is validated userinfo-free).
+// classifyHTTPErr maps transport failures to structured command errors.
 func classifyHTTPErr(err error) *output.Error {
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
@@ -213,10 +219,9 @@ func classifyHTTPErr(err error) *output.Error {
 	return output.NewError(output.CodeGeneral, "request failed: "+err.Error(), "")
 }
 
-// unwrapURL renders a url.Error without reserializing credentials; the op
-// and URL are safe (the base URL carries no userinfo).
+// Omit the request URL, which may contain sensitive query parameters.
 func unwrapURL(e *url.Error) string {
-	return e.Op + " " + e.URL + ": " + e.Err.Error()
+	return e.Op + ": " + e.Err.Error()
 }
 
 // apiError is OpenObserve's structured error body. hint and suggestions
@@ -262,4 +267,10 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return s[:n] + "..."
+}
+
+func (c *client) readRequest(ctx context.Context, method, path string, body []byte, details string) (*response, error) {
+	return httpclient.Read(ctx, c.read, c.hc.Timeout, details, func(ctx context.Context) (*response, error) {
+		return c.doOnce(ctx, method, path, body)
+	}, responseIDs)
 }

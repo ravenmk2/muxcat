@@ -450,7 +450,7 @@ func TestHitsToTable(t *testing.T) {
 		json.RawMessage(`{"log":"a","_timestamp":1674213225158000,"meta":{"x":1}}`),
 		json.RawMessage(`{"log":"b","extra":[1,2],"nothing":null,"_timestamp":1674213226158000}`),
 	}
-	cols, rows := hitsToTable(hits)
+	cols, rows := hitsToTable(hits, nil)
 	want := []string{"_timestamp", "log", "meta", "extra", "nothing"}
 	if fmt.Sprint(cols) != fmt.Sprint(want) {
 		t.Fatalf("cols = %v, want %v", cols, want)

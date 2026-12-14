@@ -430,6 +430,7 @@ func newConnTestCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			cl.read.Connection, cl.read.Stderr = name, cmd.ErrOrStderr()
 			dashboard, apikey, err := credPairsOf(conn)
 			if err != nil {
 				return err

@@ -22,7 +22,8 @@ around --key; --size is the total record budget, split evenly
 between both sides. --key (required) accepts unix microseconds,
 RFC3339, a negative duration like -1h, or now, and need not hit a
 real record. --size must be >= 2 (size=1 would mean unlimited
-server-side).`,
+server-side). Text output shows _timestamp in local time with
+microseconds and a UTC offset.`,
 		Args: cli.ExactArgs(1, "<stream>", "stream"),
 		Example: `  muxcat openobserve query around app_logs --key 2026-07-03T12:00:00Z
   muxcat openobserve query around app_logs --key 1719900000000000 --size 20
@@ -77,7 +78,7 @@ server-side).`,
 				return output.NewError(output.CodeQueryError,
 					"response is not valid JSON: "+err.Error(), "")
 			}
-			cols, rows := hitsToTable(parsed.Hits)
+			cols, rows := hitsToTable(parsed.Hits, nil)
 			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  cols,

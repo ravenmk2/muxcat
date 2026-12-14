@@ -30,6 +30,7 @@ var masterKey = secret.MasterKey
 // apiKey fields hold decrypted credentials and live in memory only; they
 // are never written to any output channel.
 type client struct {
+	read     httpclient.ReadConfig
 	baseURL  string
 	username string
 	password string
@@ -75,6 +76,10 @@ func newClient(cfg *Config, conn Connection, timeout time.Duration) (*client, er
 			c.apiKey = string(plain)
 		}
 	}
+	c.read.Connector = "elasticsearch"
+	c.read.Secrets = func() []string {
+		return []string{httpclient.BasicCredential(c.username, c.password), c.password, c.apiKey}
+	}
 	return c, nil
 }
 
@@ -111,6 +116,7 @@ func openForCmd(cmd *cobra.Command) (string, Connection, *client, error) {
 	if err != nil {
 		return "", Connection{}, nil, err
 	}
+	cl.read.Connection, cl.read.Stderr = name, cmd.ErrOrStderr()
 	return name, conn, cl, nil
 }
 
@@ -124,9 +130,20 @@ type response struct {
 // do performs one HTTP call and classifies non-2xx statuses into structured
 // errors. path is appended to the instance base URL verbatim.
 func (c *client) do(ctx context.Context, method, path string, body []byte) (*response, error) {
+	if method == http.MethodGet || method == http.MethodHead || method == http.MethodPost && strings.HasSuffix(path, "/_search") {
+		return httpclient.Read(ctx, c.read, c.hc.Timeout, "", func(ctx context.Context) (*response, error) {
+			return c.doOnce(ctx, method, path, body)
+		}, responseIDs)
+	}
+	return c.doOnce(ctx, method, path, body)
+}
+
+func responseIDs(r *response) string { return httpclient.IDs(r.headers, "", "") }
+
+func (c *client) doOnce(ctx context.Context, method, path string, body []byte) (*response, error) {
 	r, err := c.exchange(ctx, method, path, body, "")
 	if err != nil {
-		return nil, err
+		return r, err
 	}
 	if r.status < 200 || r.status >= 300 {
 		return r, classifyStatus(r.status, r.body)
@@ -165,19 +182,15 @@ func (c *client) exchange(ctx context.Context, method, path string, body []byte,
 	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return nil, classifyHTTPErr(err)
+		return nil, httpclient.TransportError(classifyHTTPErr(err), err, method == http.MethodGet || method == http.MethodHead || method == http.MethodPost && strings.HasSuffix(path, "/_search"))
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, err := httpclient.ReadBody(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return &response{status: resp.StatusCode, headers: httpclient.FlattenHeaders(resp.Header), body: raw}, nil
+	r := &response{status: resp.StatusCode, headers: httpclient.FlattenHeaders(resp.Header)}
+	r.body, err = httpclient.ReadBody(resp.Body)
+	return r, err
 }
 
-// classifyHTTPErr maps transport-level errors to muxcat error codes. The
-// error text may contain the request URL but never credentials (auth
-// travels in headers, and the base URL is validated userinfo-free).
+// classifyHTTPErr maps transport failures to structured command errors.
 func classifyHTTPErr(err error) *output.Error {
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
@@ -207,10 +220,9 @@ func classifyHTTPErr(err error) *output.Error {
 	return output.NewError(output.CodeGeneral, "request failed: "+err.Error(), "")
 }
 
-// unwrapURL renders a url.Error without reserializing credentials; the op
-// and URL are safe (the base URL carries no userinfo).
+// Omit the request URL, which may contain sensitive query parameters.
 func unwrapURL(e *url.Error) string {
-	return e.Op + " " + e.URL + ": " + e.Err.Error()
+	return e.Op + ": " + e.Err.Error()
 }
 
 // classifyStatus maps a non-2xx status to a structured error, extracting

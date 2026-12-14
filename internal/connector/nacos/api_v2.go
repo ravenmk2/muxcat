@@ -2,6 +2,7 @@ package nacos
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -406,8 +407,8 @@ func parseHosts(v any) []instanceInfo {
 			Enabled: m["enabled"] == true,
 		}
 		switch w := m["weight"].(type) {
-		case float64:
-			info.Weight = w
+		case json.Number:
+			info.Weight, _ = w.Float64()
 		case string:
 			_, _ = fmt.Sscan(w, &info.Weight)
 		}

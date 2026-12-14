@@ -4,6 +4,8 @@ Nacos connector 通过 Nacos HTTP OpenAPI 接入，**同时支持 Nacos 2.x 与 
 
 认证为 username/password 登录换 bearer token（两版 login 响应结构一致 `{accessToken, tokenTtl, globalAdmin, username}`，仅路径不同），token 只存在于内存、按 tokenTtl 提前刷新，任何输出通道不得出现。
 
+JSON 响应中的大整数保留精度，包括命名空间的配额与配置数量。
+
 ## 配置模型（nacos.json）
 
 ```json

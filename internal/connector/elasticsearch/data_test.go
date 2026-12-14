@@ -169,7 +169,7 @@ func TestSearchTable(t *testing.T) {
 		t.Fatalf("columns = %v, want %v", cols, wantCols)
 	}
 	row1 := rows[0]
-	if row1[0] != "1" || row1[1] != 1.5 || row1[2] != float64(120) || row1[5] != `["a","b"]` {
+	if row1[0] != "1" || row1[1] != json.Number("1.5") || row1[2] != json.Number("120") || row1[5] != `["a","b"]` {
 		t.Fatalf("row1 wrong: %v", row1)
 	}
 	row2 := rows[1]
@@ -416,5 +416,18 @@ func TestReadonlyReadCommands(t *testing.T) {
 		if out, err := runMuxcat(t, args...); err != nil {
 			t.Fatalf("%v failed on a readonly connection: %v\n%s", args, err, out)
 		}
+	}
+}
+
+func TestExplicitSearchFields(t *testing.T) {
+	body := []byte(`{"_source":{"includes":["counter","empty","nested.n","hidden"],"excludes":["hidden"]},"fields":["resp",{"field":"counter","format":"raw"}]}`)
+	result, err := parseSearchResponse([]byte(`{"hits":{"hits":[{"_source":{"counter":9007199254740993,"nested":[{"n":1},{"n":2}]},"fields":{"resp":["ok"],"counter":[7]}},{"_source":{"counter":0}}]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cols, rows := searchTable(result.hits, requestedColumns(body)...)
+	if strings.Join(cols, ",") != "_id,_score,counter,empty,nested.n,resp,fields.counter,nested" ||
+		rows[0][2] != json.Number("9007199254740993") || rows[0][3] != "NULL" || rows[0][4] != "[1,2]" || rows[0][5] != `["ok"]` || rows[0][6] != "[7]" || rows[1][5] != "NULL" {
+		t.Fatalf("%v %v", cols, rows)
 	}
 }

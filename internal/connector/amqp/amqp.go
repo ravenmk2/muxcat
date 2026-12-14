@@ -11,6 +11,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/ravenmk2/muxcat/internal/cli"
 	"github.com/ravenmk2/muxcat/internal/connector"
+	"github.com/ravenmk2/muxcat/internal/jsonutil"
 	"github.com/ravenmk2/muxcat/internal/output"
 	"github.com/ravenmk2/muxcat/internal/secret"
 )
@@ -39,6 +41,8 @@ func New() *cobra.Command {
 		Long: `AMQP connector over the wire protocol (data plane), complementing
 the rabbitmq connector (Management HTTP API): manage with rmq,
 publish/consume with amqp.
+
+JSON arguments preserve signed 64-bit integers on both protocols.
 
 Quickstart:
   1. muxcat amqp conn add local --url amqp://127.0.0.1:5672 --username guest --password guest --set-default
@@ -243,11 +247,53 @@ func parseJSONArg(flag, raw string) (map[string]any, error) {
 	if strings.TrimSpace(raw) == "" {
 		return out, nil
 	}
-	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+	if err := jsonutil.Unmarshal([]byte(raw), &out); err != nil {
 		return nil, output.NewError(output.CodeConfigInvalid,
 			fmt.Sprintf("invalid %s value: %v", flag, err), "expected a JSON object, e.g. '{\"x-queue-type\":\"quorum\"}'")
 	}
+	if out == nil {
+		return nil, output.NewError(output.CodeConfigInvalid, "expected a JSON object for "+flag, "")
+	}
+	for k, v := range out {
+		value, err := wireValue(v)
+		if err != nil {
+			return nil, output.NewError(output.CodeConfigInvalid, flag+": "+err.Error(), "")
+		}
+		out[k] = value
+	}
 	return out, nil
+}
+
+// Convert JSON numbers to AMQP wire types before passing arguments to either driver.
+func wireValue(v any) (any, error) {
+	switch x := v.(type) {
+	case json.Number:
+		if n, ok := jsonutil.Integer(x); ok {
+			return n, nil
+		}
+		f, err := x.Float64()
+		if err != nil || !strings.ContainsAny(string(x), ".Ee") || math.Abs(f) >= 1<<63 {
+			return nil, fmt.Errorf("numeric argument outside supported AMQP range")
+		}
+		return f, nil
+	case []any:
+		for i, item := range x {
+			n, err := wireValue(item)
+			if err != nil {
+				return nil, err
+			}
+			x[i] = n
+		}
+	case map[string]any:
+		for k, item := range x {
+			n, err := wireValue(item)
+			if err != nil {
+				return nil, err
+			}
+			x[k] = n
+		}
+	}
+	return v, nil
 }
 
 func truncate(s string, n int) string {

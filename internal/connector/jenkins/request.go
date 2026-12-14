@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
+	"github.com/ravenmk2/muxcat/internal/jsonutil"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
@@ -134,7 +135,7 @@ func decodeResponseBody(headers map[string]string, raw []byte) any {
 	ct := headers["Content-Type"]
 	if strings.Contains(ct, "json") {
 		var v any
-		if err := json.Unmarshal(raw, &v); err == nil {
+		if err := jsonutil.Unmarshal(raw, &v); err == nil {
 			return v
 		}
 	}

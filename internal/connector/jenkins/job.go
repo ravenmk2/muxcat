@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
+	"github.com/ravenmk2/muxcat/internal/jsonutil"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
@@ -484,10 +485,10 @@ func str(v any) string {
 	return s
 }
 
-// numStr reads a decoded JSON number field (float64) as an integer string.
+// numStr reads a decoded JSON number field as an integer string.
 func numStr(v any) string {
-	if f, ok := v.(float64); ok {
-		return fmt.Sprintf("%d", int64(f))
+	if f, ok := jsonutil.Int64(v); ok {
+		return fmt.Sprintf("%d", f)
 	}
 	return ""
 }
@@ -530,18 +531,18 @@ func textValue(m map[string]any) map[string]any {
 
 // formatTS renders a Jenkins millisecond epoch as local readable time.
 func formatTS(v any) string {
-	f, ok := v.(float64)
+	f, ok := jsonutil.Int64(v)
 	if !ok || f <= 0 {
 		return ""
 	}
-	return time.UnixMilli(int64(f)).Local().Format("2006-01-02 15:04:05")
+	return time.UnixMilli(f).Local().Format("2006-01-02 15:04:05.000 -07:00")
 }
 
 // formatDuration humanizes a Jenkins millisecond duration.
 func formatDuration(v any) string {
-	f, ok := v.(float64)
+	f, ok := jsonutil.Int64(v)
 	if !ok || f <= 0 {
 		return ""
 	}
-	return (time.Duration(int64(f)) * time.Millisecond).String()
+	return (time.Duration(f) * time.Millisecond).String()
 }

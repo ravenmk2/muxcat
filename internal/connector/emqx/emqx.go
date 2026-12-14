@@ -27,6 +27,7 @@ import (
 	"github.com/ravenmk2/muxcat/internal/cli"
 	"github.com/ravenmk2/muxcat/internal/connector"
 	"github.com/ravenmk2/muxcat/internal/connector/httpclient"
+	"github.com/ravenmk2/muxcat/internal/jsonutil"
 	"github.com/ravenmk2/muxcat/internal/output"
 	"github.com/ravenmk2/muxcat/internal/secret"
 )
@@ -47,6 +48,9 @@ func New() *cobra.Command {
 		Long: `EMQX connector over the EMQX 5.x HTTP API (/api/v5, a plain
 net/http client, no external driver), verified against 5.8.6 (the last
 open-source release).
+
+Read commands report connection, elapsed time, retries and available request IDs
+on HTTP failures. A disconnect before a response can trigger one retry.
 
 Quickstart:
   1. muxcat emqx conn add local --url http://127.0.0.1:18083 --username admin --set-default
@@ -97,6 +101,7 @@ func meta(connName string, start time.Time, truncated bool) output.Meta {
 // login token live in memory only; none is ever written to any output
 // channel.
 type client struct {
+	read        httpclient.ReadConfig
 	baseURL     string
 	username    string
 	password    string
@@ -142,6 +147,10 @@ func newClient(cfg *Config, conn Connection, timeout time.Duration) (*client, er
 		}
 		c.apiSecret = plain
 	}
+	c.read.Connector = "emqx"
+	c.read.Secrets = func() []string {
+		return []string{httpclient.BasicCredential(c.apiKey, c.apiSecret), c.password, c.apiSecret, c.token}
+	}
 	return c, nil
 }
 
@@ -175,8 +184,9 @@ func queryTimeout(conn Connection, flagTimeout time.Duration) (time.Duration, er
 
 // response is the raw carrier of an HTTP call.
 type response struct {
-	status int
-	body   []byte
+	headers map[string]string
+	status  int
+	body    []byte
 }
 
 func (c *client) hasAPIKey() bool    { return c.apiKey != "" && c.apiSecret != "" }
@@ -216,6 +226,17 @@ func (c *client) login(ctx context.Context) error {
 // when no dashboard credentials are configured. A non-2xx status is
 // classified into a structured error.
 func (c *client) send(ctx context.Context, method, path string, params url.Values, body []byte, requireDashboard bool) (*response, error) {
+	if method == http.MethodGet || method == http.MethodHead {
+		return httpclient.Read(ctx, c.read, c.hc.Timeout, "", func(ctx context.Context) (*response, error) {
+			return c.sendOnce(ctx, method, path, params, body, requireDashboard)
+		}, responseIDs)
+	}
+	return c.sendOnce(ctx, method, path, params, body, requireDashboard)
+}
+
+func responseIDs(r *response) string { return httpclient.IDs(r.headers, "", "") }
+
+func (c *client) sendOnce(ctx context.Context, method, path string, params url.Values, body []byte, requireDashboard bool) (*response, error) {
 	if requireDashboard || !c.hasAPIKey() {
 		if !c.hasDashboard() {
 			return nil, output.NewError(output.CodeAuthFailed,
@@ -234,7 +255,7 @@ func (c *client) sendBasic(ctx context.Context, method, path string, params url.
 		req.SetBasicAuth(c.apiKey, c.apiSecret)
 	})
 	if err != nil {
-		return nil, err
+		return r, err
 	}
 	if r.status < 200 || r.status >= 300 {
 		if r.status == http.StatusUnauthorized || r.status == http.StatusForbidden {
@@ -262,14 +283,14 @@ func (c *client) sendBearer(ctx context.Context, method, path string, params url
 	}
 	r, err := c.requestAuth(ctx, method, path, params, body, attach)
 	if err != nil {
-		return nil, err
+		return r, err
 	}
 	if r.status == http.StatusUnauthorized || r.status == http.StatusForbidden {
 		c.token = ""
 		if lerr := c.login(ctx); lerr == nil {
 			r, err = c.requestAuth(ctx, method, path, params, body, attach)
 			if err != nil {
-				return nil, err
+				return r, err
 			}
 		}
 	}
@@ -308,19 +329,15 @@ func (c *client) requestAuth(ctx context.Context, method, path string, params ur
 	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return nil, classifyHTTPErr(err)
+		return nil, httpclient.TransportError(classifyHTTPErr(err), err, method == http.MethodGet || method == http.MethodHead)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, err := httpclient.ReadBody(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return &response{status: resp.StatusCode, body: raw}, nil
+	r := &response{status: resp.StatusCode, headers: httpclient.FlattenHeaders(resp.Header)}
+	r.body, err = httpclient.ReadBody(resp.Body)
+	return r, err
 }
 
-// classifyHTTPErr maps transport-level errors to muxcat error codes. The
-// error text may contain the request URL but never credentials (they
-// travel in headers, and the base URL is validated userinfo-free).
+// classifyHTTPErr maps transport failures to structured command errors.
 func classifyHTTPErr(err error) *output.Error {
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
@@ -346,10 +363,9 @@ func classifyHTTPErr(err error) *output.Error {
 	return output.NewError(output.CodeGeneral, "request failed: "+err.Error(), "")
 }
 
-// unwrapURL renders a url.Error without reserializing credentials; the op
-// and URL are safe (the base URL carries no userinfo).
+// Omit the request URL, which may contain sensitive query parameters.
 func unwrapURL(e *url.Error) string {
-	return e.Op + " " + e.URL + ": " + e.Err.Error()
+	return e.Op + ": " + e.Err.Error()
 }
 
 // classifyStatus maps a non-2xx status to a structured error. 401/403 is
@@ -397,7 +413,7 @@ func truncate(s string, n int) string {
 // decodeJSON parses an EMQX response body into v (list or map); a bare
 // non-JSON body becomes a QUERY_ERROR.
 func decodeJSON(body []byte, v any) error {
-	if err := json.Unmarshal(body, v); err != nil {
+	if err := jsonutil.Unmarshal(body, v); err != nil {
 		return output.NewError(output.CodeQueryError,
 			"unexpected response body: "+truncate(string(body), 512), "")
 	}
@@ -443,7 +459,7 @@ func (c *client) fetchPages(ctx context.Context, path string, params url.Values,
 		}
 		for _, raw := range v.Data {
 			var m map[string]any
-			if err := json.Unmarshal(raw, &m); err != nil {
+			if err := jsonutil.Unmarshal(raw, &m); err != nil {
 				return nil, false, output.NewError(output.CodeQueryError,
 					"unexpected list item: "+truncate(string(raw), 512), "")
 			}
@@ -469,12 +485,14 @@ func strOf(m map[string]any, keys ...string) string {
 	return ""
 }
 
-// intOf reads a numeric field tolerantly (JSON numbers decode as float64).
+// intOf reads a numeric field tolerantly.
 func intOf(m map[string]any, keys ...string) int {
 	for _, k := range keys {
 		switch n := m[k].(type) {
-		case float64:
-			return int(n)
+		case json.Number:
+			if v, ok := jsonutil.Integer(n); ok {
+				return int(v)
+			}
 		case string:
 			var v int
 			if _, err := fmt.Sscan(n, &v); err == nil {
@@ -512,5 +530,6 @@ func openForCmd(cmd *cobra.Command) (string, Connection, *client, error) {
 	if err != nil {
 		return "", Connection{}, nil, err
 	}
+	cl.read.Connection, cl.read.Stderr = name, cmd.ErrOrStderr()
 	return name, conn, cl, nil
 }

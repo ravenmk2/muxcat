@@ -3,7 +3,9 @@ package mongodb
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -20,8 +22,8 @@ const maxDocColumns = 15
 // renderDocs renders find/aggregate results: a table of _id plus the
 // union of top-level fields for text modes, relaxed Extended JSON
 // documents for --json.
-func renderDocs(cmd *cobra.Command, connName string, docs []bson.D, truncated bool, start time.Time) error {
-	columns, rows, extra := docsTable(docs)
+func renderDocs(cmd *cobra.Command, connName string, docs []bson.D, truncated bool, start time.Time, selected ...string) error {
+	columns, rows, extra := docsTable(docs, selected...)
 	jsonDocs := make([]any, 0, len(docs))
 	for _, d := range docs {
 		v, err := relaxedJSON(d)
@@ -58,10 +60,17 @@ func docsMessage(n int, truncated bool, extra int) string {
 // extra reports how many fields were dropped). Scalar values render
 // directly, composites as compact Extended JSON strings, missing fields
 // as empty cells.
-func docsTable(docs []bson.D) (columns []string, rows [][]any, extra int) {
+func docsTable(docs []bson.D, selected ...string) (columns []string, rows [][]any, extra int) {
 	hasID := len(docs) > 0
 	seen := map[string]bool{}
 	fields := []string{}
+	for _, key := range selected {
+		if key != "_id" && !seen[key] {
+			seen[key] = true
+			fields = append(fields, key)
+		}
+	}
+	explicitCount := len(fields)
 	for _, d := range docs {
 		docHasID := false
 		for _, e := range d {
@@ -78,10 +87,14 @@ func docsTable(docs []bson.D) (columns []string, rows [][]any, extra int) {
 			hasID = false
 		}
 	}
+	if slices.Contains(selected, "_id") {
+		hasID = true
+	}
+	capFields := max(maxDocColumns, explicitCount)
 	extra = 0
-	if len(fields) > maxDocColumns {
-		extra = len(fields) - maxDocColumns
-		fields = fields[:maxDocColumns]
+	if len(fields) > capFields {
+		extra = len(fields) - capFields
+		fields = fields[:capFields]
 	}
 	columns = fields
 	if hasID {
@@ -98,9 +111,11 @@ func docsTable(docs []bson.D) (columns []string, rows [][]any, extra int) {
 		if hasID {
 			row = append(row, docCell(vals["_id"]))
 		}
-		for _, f := range fields {
+		for i, f := range fields {
 			if v, ok := vals[f]; ok {
 				row = append(row, docCell(v))
+			} else if i < explicitCount {
+				row = append(row, "null")
 			} else {
 				row = append(row, "")
 			}
@@ -139,7 +154,7 @@ func cellString(v any) (string, bool) {
 	case float64:
 		return strconv.FormatFloat(t, 'g', -1, 64), true
 	case bson.DateTime:
-		return t.Time().UTC().Format(time.RFC3339), true
+		return t.Time().UTC().Format(time.RFC3339Nano), true
 	case bson.ObjectID:
 		return t.Hex(), true
 	default:
@@ -147,18 +162,13 @@ func cellString(v any) (string, bool) {
 	}
 }
 
-// relaxedJSON round-trips a BSON value through relaxed Extended JSON so
-// the envelope data is guaranteed to be valid encoding/json.
+// relaxedJSON embeds the driver-produced Extended JSON directly in the envelope.
 func relaxedJSON(v any) (any, error) {
 	s, err := compactExtJSON(v, true)
 	if err != nil {
 		return nil, err
 	}
-	var out any
-	if err := json.Unmarshal([]byte(s), &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return json.RawMessage(s), nil
 }
 
 // compactExtJSON encodes any BSON value (documents, arrays, scalars) as a
@@ -188,4 +198,19 @@ func docLookup(d bson.D, key string) any {
 		}
 	}
 	return nil
+}
+
+// Mongo returns nested projections inside their top-level document. Exclusions
+// do not declare a column; computed expressions do.
+func projectionFields(p bson.D) []string {
+	var names []string
+	for _, e := range p {
+		switch e.Value {
+		case false, int32(0), int64(0), float64(0):
+			continue
+		}
+		name, _, _ := strings.Cut(e.Key, ".")
+		names = append(names, name)
+	}
+	return names
 }

@@ -8,6 +8,8 @@ RabbitMQ connector 通过 RabbitMQ Management HTTP API（HTTP Basic Auth：usern
 2. **版本探测**：`conn test` 读 `GET /api/overview` 的 `rabbitmq_version`/`product_name` 并展示。
 3. **门控能力不做客户端版本判断**：版本专属端点直接请求，404 时映射为 `UNSUPPORTED_OPERATION` + hint 说明所需最低版本（映射表见「版本兼容」）。
 
+JSON 数字参数按原数值发送，计数和响应中的大整数在文本及 JSON 输出中保留精度。
+
 ## 配置模型（rabbitmq.json）
 
 ```json

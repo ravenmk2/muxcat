@@ -26,7 +26,8 @@ func newBuildCmd() *cobra.Command {
 build's details (parameters, causes, artifacts, changelog), read its
 console log (tail by default, --follow streams a running build), or
 abort a running build with stop. The build is addressed by number or
-by alias: last, lastSuccessful, lastFailed, lastCompleted.`,
+by alias: last, lastSuccessful, lastFailed, lastCompleted. Formatted
+build timestamps include milliseconds and the local UTC offset.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
 		},

@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
+	"github.com/ravenmk2/muxcat/internal/jsonutil"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
@@ -98,16 +99,16 @@ func newNodeShowCmd() *cobra.Command {
 
 // megaBytes renders a byte count as MiB, e.g. "512MiB"; "" when absent.
 func megaBytes(v any) string {
-	f, ok := v.(float64)
+	f, ok := jsonutil.Int64(v)
 	if !ok {
 		return ""
 	}
-	return fmt.Sprintf("%dMiB", int64(f)>>20)
+	return fmt.Sprintf("%dMiB", f>>20)
 }
 
 // uptimeStr renders milliseconds of uptime as a compact duration.
 func uptimeStr(v any) string {
-	f, ok := v.(float64)
+	f, ok := jsonutil.Int64(v)
 	if !ok {
 		return ""
 	}

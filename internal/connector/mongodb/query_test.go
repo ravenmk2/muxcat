@@ -331,3 +331,19 @@ func TestConnAddReadonly(t *testing.T) {
 		t.Fatalf("conn show should show readonly: err=%v out=%q", err, out)
 	}
 }
+
+func TestProjectedDocumentPrecision(t *testing.T) {
+	setupEnv(t)
+	docs := []bson.D{{{Key: "counter", Value: int64(9007199254740993)}, {Key: "seen", Value: bson.DateTime(1674213225158)}}}
+	selected := projectionFields(bson.D{{Key: "counter", Value: int32(1)}, {Key: "resp", Value: "$body"}, {Key: "seen", Value: true}, {Key: "hidden", Value: int32(0)}})
+	for _, jsonMode := range []bool{true, false} {
+		cmd, out := renderTestCmd(jsonMode)
+		if err := renderDocs(cmd, "local", docs, false, time.Now(), selected...); err != nil {
+			t.Fatal(err)
+		}
+		text := out.String()
+		if !strings.Contains(text, "9007199254740993") || !strings.Contains(text, ".158Z") || strings.Contains(text, "resp") == jsonMode || strings.Contains(text, "hidden") {
+			t.Fatal(text)
+		}
+	}
+}

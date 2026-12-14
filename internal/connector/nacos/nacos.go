@@ -24,6 +24,7 @@ import (
 	"github.com/ravenmk2/muxcat/internal/cli"
 	"github.com/ravenmk2/muxcat/internal/connector"
 	"github.com/ravenmk2/muxcat/internal/connector/httpclient"
+	"github.com/ravenmk2/muxcat/internal/jsonutil"
 	"github.com/ravenmk2/muxcat/internal/output"
 	"github.com/ravenmk2/muxcat/internal/secret"
 )
@@ -43,6 +44,9 @@ func New() *cobra.Command {
 		Short: "Nacos connector (2.x and 3.x)",
 		Long: `Nacos connector over the HTTP OpenAPI (a plain net/http client, no
 external driver), supporting both Nacos 2.x and 3.x servers.
+
+Read commands report connection, elapsed time, retries and available request IDs
+on HTTP failures. A disconnect before a response can trigger one retry.
 
 Quickstart:
   1. muxcat nacos conn add local --url http://127.0.0.1:8848 --username nacos --set-default
@@ -86,6 +90,7 @@ func meta(connName string, start time.Time, truncated bool) output.Meta {
 // client is a Nacos HTTP client. The password and the login token live in
 // memory only; neither is ever written to any output channel.
 type client struct {
+	read        httpclient.ReadConfig
 	baseURL     string
 	versionPin  string
 	username    string
@@ -129,6 +134,8 @@ func newClient(cfg *Config, conn Connection, timeout time.Duration) (*client, er
 		}
 		c.password = string(plain)
 	}
+	c.read.Connector = "nacos"
+	c.read.Secrets = func() []string { return []string{c.password, c.token} }
 	return c, nil
 }
 
@@ -148,8 +155,9 @@ func queryTimeout(conn Connection, flagTimeout time.Duration) (time.Duration, er
 
 // response is the raw carrier of an HTTP call.
 type response struct {
-	status int
-	body   []byte
+	headers map[string]string
+	status  int
+	body    []byte
 }
 
 func (c *client) hasCreds() bool { return c.username != "" && c.password != "" }
@@ -210,19 +218,30 @@ func (c *client) login(ctx context.Context) error {
 // error. On 401/403 with configured credentials the token is refreshed
 // once and the call retried.
 func (c *client) send(ctx context.Context, method, path string, params url.Values, body []byte, headers map[string]string) (*response, error) {
+	if method == http.MethodGet || method == http.MethodHead {
+		return httpclient.Read(ctx, c.read, c.hc.Timeout, "", func(ctx context.Context) (*response, error) {
+			return c.sendOnce(ctx, method, path, params, body, headers)
+		}, responseIDs)
+	}
+	return c.sendOnce(ctx, method, path, params, body, headers)
+}
+
+func responseIDs(r *response) string { return httpclient.IDs(r.headers, "", "") }
+
+func (c *client) sendOnce(ctx context.Context, method, path string, params url.Values, body []byte, headers map[string]string) (*response, error) {
 	if err := c.ensureReady(ctx); err != nil {
 		return nil, err
 	}
 	r, err := c.request(ctx, method, path, params, body, headers)
 	if err != nil {
-		return nil, err
+		return r, err
 	}
 	if (r.status == http.StatusUnauthorized || r.status == http.StatusForbidden) && c.hasCreds() {
 		c.token = ""
 		if lerr := c.login(ctx); lerr == nil {
 			r, err = c.request(ctx, method, path, params, body, headers)
 			if err != nil {
-				return nil, err
+				return r, err
 			}
 		}
 	}
@@ -270,19 +289,15 @@ func (c *client) request(ctx context.Context, method, path string, params url.Va
 	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return nil, classifyHTTPErr(err)
+		return nil, httpclient.TransportError(classifyHTTPErr(err), err, method == http.MethodGet || method == http.MethodHead)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, err := httpclient.ReadBody(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return &response{status: resp.StatusCode, body: raw}, nil
+	r := &response{status: resp.StatusCode, headers: httpclient.FlattenHeaders(resp.Header)}
+	r.body, err = httpclient.ReadBody(resp.Body)
+	return r, err
 }
 
-// classifyHTTPErr maps transport-level errors to muxcat error codes. The
-// error text may contain the request URL but never credentials (the token
-// travels in the header, and the base URL is validated userinfo-free).
+// classifyHTTPErr maps transport failures to structured command errors.
 func classifyHTTPErr(err error) *output.Error {
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
@@ -308,10 +323,9 @@ func classifyHTTPErr(err error) *output.Error {
 	return output.NewError(output.CodeGeneral, "request failed: "+err.Error(), "")
 }
 
-// unwrapURL renders a url.Error without reserializing credentials; the op
-// and URL are safe (the base URL carries no userinfo).
+// Omit the request URL, which may contain sensitive query parameters.
 func unwrapURL(e *url.Error) string {
-	return e.Op + " " + e.URL + ": " + e.Err.Error()
+	return e.Op + ": " + e.Err.Error()
 }
 
 // classifyStatus maps a non-2xx status to a structured error.
@@ -362,11 +376,11 @@ func truncate(s string, n int) string {
 // Success codes: 0 (v2/v3 envelopes) and 200 (some v1 console endpoints).
 func decodeData(body []byte) (any, error) {
 	var v any
-	if err := json.Unmarshal(body, &v); err != nil {
+	if err := jsonutil.Unmarshal(body, &v); err != nil {
 		return string(body), nil
 	}
 	if m, ok := v.(map[string]any); ok {
-		if code, isNum := m["code"].(float64); isNum {
+		if code, isNum := jsonutil.Int64(m["code"]); isNum {
 			if _, hasMsg := m["message"]; hasMsg {
 				if int(code) == 0 || int(code) == 200 {
 					return m["data"], nil
@@ -468,6 +482,7 @@ func openForCmd(cmd *cobra.Command) (string, Connection, *client, error) {
 	if err != nil {
 		return "", Connection{}, nil, err
 	}
+	cl.read.Connection, cl.read.Stderr = name, cmd.ErrOrStderr()
 	return name, conn, cl, nil
 }
 
@@ -509,12 +524,14 @@ func strOf(m map[string]any, keys ...string) string {
 	return ""
 }
 
-// intOf reads a numeric field tolerantly (JSON numbers decode as float64).
+// intOf reads a numeric field tolerantly.
 func intOf(m map[string]any, keys ...string) int {
 	for _, k := range keys {
 		switch n := m[k].(type) {
-		case float64:
-			return int(n)
+		case json.Number:
+			if v, ok := jsonutil.Integer(n); ok {
+				return int(v)
+			}
 		case string:
 			var v int
 			if _, err := fmt.Sscan(n, &v); err == nil {

@@ -1,7 +1,6 @@
 package openobserve
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/url"
 	"time"
@@ -9,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
+	"github.com/ravenmk2/muxcat/internal/jsonutil"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
@@ -31,13 +31,14 @@ func openForCmd(cmd *cobra.Command) (string, Connection, *client, time.Duration,
 	if err != nil {
 		return "", Connection{}, nil, 0, err
 	}
+	cl.read.Connection, cl.read.Stderr = name, cmd.ErrOrStderr()
 	return name, conn, cl, timeout, nil
 }
 
 // decodeBody parses a response body as JSON into a generic value.
 func decodeBody(raw []byte) (any, error) {
 	var v any
-	if err := json.Unmarshal(raw, &v); err != nil {
+	if err := jsonutil.Unmarshal(raw, &v); err != nil {
 		return nil, output.NewError(output.CodeQueryError,
 			"response is not valid JSON: "+err.Error(), "")
 	}

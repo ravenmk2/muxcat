@@ -78,6 +78,8 @@ muxcat 是一个面向基础设施后端的统一命令行客户端：以内置 
 
 错误码枚举：`MISSING_ARGUMENT`、`CONN_NOT_FOUND`、`CONFIG_INVALID`、`KEY_UNAVAILABLE`、`CONNECT_FAILED`、`AUTH_FAILED`、`TIMEOUT`、`QUERY_ERROR`、`READONLY_VIOLATION`、`UNSUPPORTED_OPERATION`、`CONNECTOR_UNKNOWN`、`UPGRADE_FAILED`。
 
+Elasticsearch、OpenObserve、Jenkins、RabbitMQ、EMQX 和 Nacos 的专用 HTTP 读取命令在连接中断且尚未收到响应字节时，可在原超时预算内额外尝试一次。诊断记录连接名、总耗时、重试次数和可用的请求标识。重试成功的提示写入 stderr，JSON envelope 写入 stdout。写操作和原生 request 透传沿用各自的调用语义。
+
 命令返回结构化 `*output.Error`，root 统一渲染（JSON 模式时 envelope 到 stdout，否则 stderr 输出 `Error:`/`Hint:` 行，TTY 下标签高亮——Error 红色加粗、Hint 蓝色，消息体不染色）并按错误码映射退出码。映射规则：缺参/用法类 → 2；连接类（含 `TIMEOUT`）→ 3；认证类 → 4；执行类（`QUERY_ERROR`、`READONLY_VIOLATION`、`UPGRADE_FAILED`）→ 5；其余 → 1。
 
 ## 工程约定

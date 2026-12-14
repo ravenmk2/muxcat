@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
+	"github.com/ravenmk2/muxcat/internal/jsonutil"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
@@ -46,8 +47,8 @@ func newDocGetCmd() *cobra.Command {
 			if err != nil {
 				if resp != nil && resp.status == http.StatusNotFound {
 					e := output.ToError(err)
-					return output.NewError(e.Code, e.Message,
-						"document not found: check the index and id")
+					e.Hint = "document not found: check the index and id"
+					return e
 				}
 				return err
 			}
@@ -57,12 +58,11 @@ func newDocGetCmd() *cobra.Command {
 				Version int64          `json:"_version"`
 				Source  map[string]any `json:"_source"`
 			}
-			if err := json.Unmarshal(resp.body, &doc); err != nil {
+			if err := jsonutil.Unmarshal(resp.body, &doc); err != nil {
 				return output.NewError(output.CodeQueryError,
 					"response is not valid JSON: "+err.Error(), "")
 			}
-			var generic any
-			_ = json.Unmarshal(resp.body, &generic)
+
 			var sb strings.Builder
 			fmt.Fprintf(&sb, "_index: %s\n_id: %s\n_version: %d\n", doc.Index, doc.ID, doc.Version)
 			if raw, err := json.MarshalIndent(doc.Source, "", "  "); err == nil {
@@ -70,7 +70,7 @@ func newDocGetCmd() *cobra.Command {
 			}
 			return cli.RenderResult(cmd, &output.Result{
 				Value:    sb.String(),
-				JSONData: generic,
+				JSONData: json.RawMessage(resp.body),
 			}, meta(name, start, false))
 		},
 	}

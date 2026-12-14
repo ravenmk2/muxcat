@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
+	"github.com/ravenmk2/muxcat/internal/jsonutil"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
@@ -63,8 +64,8 @@ func overviewRows(m map[string]any) [][]any {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			if f, ok := totals[k].(float64); ok {
-				rows = append(rows, []any{k, int64(f)})
+			if f, ok := jsonutil.Int64(totals[k]); ok {
+				rows = append(rows, []any{k, f})
 			}
 		}
 	}

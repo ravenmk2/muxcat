@@ -221,7 +221,7 @@ func message10(msg Outgoing) *amqp10.Message {
 				header.TTL = ms
 			}
 		}
-		if f, ok := props["priority"].(float64); ok {
+		if f, ok := props["priority"].(int64); ok {
 			header.Priority = uint8(f)
 		}
 	}

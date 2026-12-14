@@ -25,6 +25,7 @@ import (
 	"github.com/ravenmk2/muxcat/internal/cli"
 	"github.com/ravenmk2/muxcat/internal/connector"
 	"github.com/ravenmk2/muxcat/internal/connector/httpclient"
+	"github.com/ravenmk2/muxcat/internal/jsonutil"
 	"github.com/ravenmk2/muxcat/internal/output"
 	"github.com/ravenmk2/muxcat/internal/secret"
 )
@@ -45,6 +46,9 @@ func New() *cobra.Command {
 		Short:   "Jenkins connector",
 		Long: `Jenkins connector over the REST API (HTTP basic auth with an API
 token), a plain net/http client with no external driver.
+
+Read commands report connection, elapsed time, retries and available request IDs
+on HTTP failures. A disconnect before a response can trigger one retry.
 
 Quickstart:
   1. muxcat jenkins conn add local --url http://127.0.0.1:8080 --username admin --set-default
@@ -87,6 +91,7 @@ func meta(connName string, start time.Time, truncated bool) output.Meta {
 // the decrypted credential and lives in memory only; it is never written
 // to any output channel.
 type client struct {
+	read     httpclient.ReadConfig
 	baseURL  string
 	username string
 	token    string
@@ -128,6 +133,8 @@ func newClient(cfg *Config, conn Connection, timeout time.Duration) (*client, er
 		}
 		c.token = string(plain)
 	}
+	c.read.Connector = "jenkins"
+	c.read.Secrets = func() []string { return []string{httpclient.BasicCredential(c.username, c.token), c.token, c.crumb} }
 	return c, nil
 }
 
@@ -155,9 +162,20 @@ type response struct {
 // do performs one HTTP call and classifies non-2xx statuses into
 // structured errors. path is appended to the instance base URL verbatim.
 func (c *client) do(ctx context.Context, method, path string, body []byte) (*response, error) {
+	if method == http.MethodGet || method == http.MethodHead {
+		return httpclient.Read(ctx, c.read, c.hc.Timeout, "", func(ctx context.Context) (*response, error) {
+			return c.doOnce(ctx, method, path, body)
+		}, responseIDs)
+	}
+	return c.doOnce(ctx, method, path, body)
+}
+
+func responseIDs(r *response) string { return httpclient.IDs(r.headers, "", "") }
+
+func (c *client) doOnce(ctx context.Context, method, path string, body []byte) (*response, error) {
 	r, err := c.send(ctx, method, path, body, "")
 	if err != nil {
-		return nil, err
+		return r, err
 	}
 	if r.status < 200 || r.status >= 300 {
 		return r, classifyStatus(r.status, r.body)
@@ -183,14 +201,14 @@ func (c *client) send(ctx context.Context, method, path string, body []byte, con
 	}
 	r, err := c.roundTrip(ctx, method, path, body, contentType)
 	if err != nil {
-		return nil, err
+		return r, err
 	}
 	if !safe && r.status == http.StatusForbidden && strings.Contains(string(r.body), "No valid crumb") {
 		c.crumbField, c.crumb, c.crumbTried = "", "", false
 		c.ensureCrumb(ctx)
 		r, err = c.roundTrip(ctx, method, path, body, contentType)
 		if err != nil {
-			return nil, err
+			return r, err
 		}
 	}
 	return r, nil
@@ -244,19 +262,15 @@ func (c *client) roundTrip(ctx context.Context, method, path string, body []byte
 	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return nil, classifyHTTPErr(err)
+		return nil, httpclient.TransportError(classifyHTTPErr(err), err, method == http.MethodGet || method == http.MethodHead)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, err := httpclient.ReadBody(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	return &response{status: resp.StatusCode, headers: httpclient.FlattenHeaders(resp.Header), body: raw}, nil
+	r := &response{status: resp.StatusCode, headers: httpclient.FlattenHeaders(resp.Header)}
+	r.body, err = httpclient.ReadBody(resp.Body)
+	return r, err
 }
 
-// classifyHTTPErr maps transport-level errors to muxcat error codes. The
-// error text may contain the request URL but never credentials (basic auth
-// travels in the header, and the base URL is validated userinfo-free).
+// classifyHTTPErr maps transport failures to structured command errors.
 func classifyHTTPErr(err error) *output.Error {
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
@@ -282,10 +296,9 @@ func classifyHTTPErr(err error) *output.Error {
 	return output.NewError(output.CodeGeneral, "request failed: "+err.Error(), "")
 }
 
-// unwrapURL renders a url.Error without reserializing credentials; the op
-// and URL are safe (the base URL carries no userinfo).
+// Omit the request URL, which may contain sensitive query parameters.
 func unwrapURL(e *url.Error) string {
-	return e.Op + " " + e.URL + ": " + e.Err.Error()
+	return e.Op + ": " + e.Err.Error()
 }
 
 // classifyStatus maps a non-2xx status to a structured error. Jenkins
@@ -362,13 +375,14 @@ func openForCmd(cmd *cobra.Command) (string, Connection, *client, time.Duration,
 	if err != nil {
 		return "", Connection{}, nil, 0, err
 	}
+	cl.read.Connection, cl.read.Stderr = name, cmd.ErrOrStderr()
 	return name, conn, cl, timeout, nil
 }
 
 // decodeBody parses a response body as JSON into a generic value.
 func decodeBody(raw []byte) (any, error) {
 	var v any
-	if err := json.Unmarshal(raw, &v); err != nil {
+	if err := jsonutil.Unmarshal(raw, &v); err != nil {
 		return nil, output.NewError(output.CodeQueryError,
 			"response is not valid JSON: "+err.Error(), "")
 	}

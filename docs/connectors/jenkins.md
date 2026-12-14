@@ -63,7 +63,7 @@ build 引用支持别名：`last`→`lastBuild`、`lastSuccessful`、`lastFailed
 
 | 命令 | 参数 / flag | 端点 | data 形状 |
 |---|---|---|---|
-| `jk build ls <job>` | — | `GET /job/.../api/json?tree=builds[number,result,timestamp,duration,url,building]` | `--json` 原样；文本列 `number, result, timestamp(本地时间), duration(人性化), url`，building 中的 build result 显示 `BUILDING` |
+| `jk build ls <job>` | — | `GET /job/.../api/json?tree=builds[number,result,timestamp,duration,url,building]` | `--json` 原样；文本列 `number, result, timestamp(含毫秒及 UTC 偏移的本地时间), duration(人性化), url`，building 中的 build result 显示 `BUILDING` |
 | `jk build show <job> <n\|alias>` | — | `GET /job/.../{ref}/api/json?tree=...,actions[parameters[name,value,_class],causes[shortDescription]],artifacts[...],changeSet[...]` | 结构化 Value：基本信息 + parameters + causes + artifacts + changes |
 | `jk build log <job> <n\|alias>` | `--full`、`--follow`、`--wait-timeout`（默认 10m） | `GET /job/.../{ref}/logText/progressiveText?start=N` | 文本直接输出日志原文；`--json` 为 `{job, build, size, truncated, log}` |
 | `jk build stop <job> <n\|alias>` | — | `POST /job/.../{ref}/stop`（302 跳 build 页，自动跟随） | `{job, number, stopped: true}` + Message |

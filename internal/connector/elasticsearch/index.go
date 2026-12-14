@@ -2,7 +2,6 @@ package elasticsearch
 
 import (
 	"context"
-	"encoding/json"
 	"net/url"
 	"sort"
 	"strconv"
@@ -11,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
+	"github.com/ravenmk2/muxcat/internal/jsonutil"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
@@ -23,7 +23,7 @@ func (c *client) catJSON(ctx context.Context, path string) ([]map[string]any, er
 		return nil, err
 	}
 	var rows []map[string]any
-	if err := json.Unmarshal(resp.body, &rows); err != nil {
+	if err := jsonutil.Unmarshal(resp.body, &rows); err != nil {
 		return nil, output.NewError(output.CodeQueryError,
 			"response is not valid JSON: "+err.Error(), "")
 	}
@@ -126,7 +126,7 @@ func newIndexShowCmd() *cobra.Command {
 				return err
 			}
 			var body map[string]any
-			if err := json.Unmarshal(resp.body, &body); err != nil {
+			if err := jsonutil.Unmarshal(resp.body, &body); err != nil {
 				return output.NewError(output.CodeQueryError,
 					"response is not valid JSON: "+err.Error(), "")
 			}

@@ -9,6 +9,7 @@ const (
 	SQLite Dialect = iota
 	MySQL
 	Postgres
+	openObserve
 )
 
 // RouteCTE returns the SQL to execute and whether it produces rows. Keep
@@ -90,6 +91,11 @@ func (s *cteScanner) topLevel() string {
 // next skips whitespace and comments, treating quoted text as one opaque
 // token so parentheses, semicolons and keywords in it cannot affect routing.
 func (s *cteScanner) next() string {
+	return strings.ToUpper(s.token())
+}
+
+// token preserves identifier spelling for consumers that display column names.
+func (s *cteScanner) token() string {
 	for {
 		q := strings.TrimLeft(s.text, " \t\r\n\f\v")
 		if q == "" {
@@ -106,7 +112,7 @@ func (s *cteScanner) next() string {
 				case strings.HasPrefix(s.text, "*/"):
 					depth--
 					s.text = s.text[2:]
-				case s.dialect == Postgres && strings.HasPrefix(s.text, "/*"):
+				case (s.dialect == Postgres || s.dialect == openObserve) && strings.HasPrefix(s.text, "/*"):
 					depth++
 					s.text = s.text[2:]
 				default:
@@ -116,7 +122,7 @@ func (s *cteScanner) next() string {
 		case s.dialect == SQLite && q[0] == '[':
 			_, s.text, _ = strings.Cut(s.text, "]")
 			return "?"
-		case s.dialect == Postgres && q[0] == '$':
+		case (s.dialect == Postgres || s.dialect == openObserve) && q[0] == '$':
 			i := 1
 			for i < len(q) && wordByte(q[i]) {
 				i++
@@ -131,6 +137,9 @@ func (s *cteScanner) next() string {
 			return "?"
 		case q[0] == '\'' || q[0] == '"' || q[0] == '`' && s.dialect != Postgres:
 			s.skipQuoted(q[0], s.dialect == MySQL && q[0] != '`')
+			if s.dialect == openObserve && q[0] != '\'' {
+				return q[:len(q)-len(s.text)]
+			}
 			return "?"
 		case wordByte(q[0]):
 			i := 1
@@ -138,7 +147,7 @@ func (s *cteScanner) next() string {
 				i++
 			}
 			s.text = q[i:]
-			return strings.ToUpper(q[:i])
+			return q[:i]
 		default:
 			return q[:1]
 		}

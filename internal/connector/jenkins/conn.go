@@ -335,6 +335,7 @@ func newConnTestCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			cl.read.Connection, cl.read.Stderr = name, cmd.ErrOrStderr()
 			// Auth check: whoAmI reports the identity the token maps to,
 			// which is the surest way to confirm the credential works.
 			user := conn.Username

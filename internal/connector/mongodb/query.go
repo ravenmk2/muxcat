@@ -172,9 +172,10 @@ func newQueryCmd() *cobra.Command {
 		Long: `Find documents in a collection. The filter is an Extended JSON
 document given as the positional argument, via --file <path>, --file -
 (stdin), or a piped stdin; omitted (or empty) matches all documents.
+Explicitly projected fields keep their table headers when missing.
 --projection is an Extended JSON document, --sort is a repeatable
 field:asc|desc clause, --skip offsets the result. Documents are capped
-by --limit (meta.truncated reports an early stop).`,
+by --limit (meta.truncated reports an early stop). A final $project retains explicit table columns.`,
 		Args: cobra.RangeArgs(1, 2),
 		Example: `  muxcat mongodb query users
   muxcat mongodb query users '{"age":{"$gte":18}}' --sort age:desc --projection '{"name":1,"age":1}'
@@ -220,8 +221,8 @@ by --limit (meta.truncated reports an early stop).`,
 				return err
 			}
 			opts := options.Find()
+			var projection bson.D
 			if s := cli.FlagString(cmd, "projection"); s != "" {
-				var projection bson.D
 				if err := bson.UnmarshalExtJSON([]byte(s), false, &projection); err != nil {
 					return output.NewError(output.CodeConfigInvalid,
 						"invalid projection JSON: "+err.Error(),
@@ -254,7 +255,7 @@ by --limit (meta.truncated reports an early stop).`,
 			if err != nil {
 				return err
 			}
-			return renderDocs(cmd, name, docs, truncated, start)
+			return renderDocs(cmd, name, docs, truncated, start, projectionFields(projection)...)
 		},
 	}
 	c.Flags().String("db", "", "override the connection's database for this invocation")
@@ -274,7 +275,7 @@ an Extended JSON array of stage documents given as the positional
 argument, via --file <path>, --file - (stdin), or a piped stdin; it is
 required. aggregate is read-only: $out/$merge write stages are rejected
 (READONLY_VIOLATION). Documents are capped by --limit (meta.truncated
-reports an early stop).`,
+reports an early stop). A final $project retains explicit table columns.`,
 		Args: cobra.RangeArgs(1, 2),
 		Example: `  muxcat mongodb aggregate orders '[{"$group":{"_id":"$status","n":{"$sum":1}}}]'
   muxcat mongodb aggregate orders --file pipeline.json --db shop
@@ -318,7 +319,15 @@ reports an early stop).`,
 			if err != nil {
 				return err
 			}
-			return renderDocs(cmd, name, docs, truncated, start)
+			var selected []string
+			if len(pipeline) > 0 {
+				if stage, ok := pipeline[len(pipeline)-1].(bson.D); ok && len(stage) == 1 && stage[0].Key == "$project" {
+					if p, ok := stage[0].Value.(bson.D); ok {
+						selected = projectionFields(p)
+					}
+				}
+			}
+			return renderDocs(cmd, name, docs, truncated, start, selected...)
 		},
 	}
 	c.Flags().String("db", "", "override the connection's database for this invocation")

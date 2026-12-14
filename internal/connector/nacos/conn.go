@@ -360,6 +360,7 @@ access to the server version does not prevent anonymous connection tests.`,
 			if err != nil {
 				return err
 			}
+			cl.read.Connection, cl.read.Stderr = name, cmd.ErrOrStderr()
 			if err := cl.ensureReady(cmd.Context()); err != nil {
 				return err
 			}

@@ -392,6 +392,7 @@ func newConnTestCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			cl.read.Connection, cl.read.Stderr = name, cmd.ErrOrStderr()
 			// GET / is the root info endpoint: auth check + version probe.
 			r, err := cl.do(cmd.Context(), "GET", "/", nil)
 			if err != nil {

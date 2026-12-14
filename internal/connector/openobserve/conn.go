@@ -345,6 +345,7 @@ func newConnTestCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			cl.read.Connection, cl.read.Stderr = name, cmd.ErrOrStderr()
 			// Auth check: the lightest authenticated endpoint.
 			if _, err := cl.do(cmd.Context(), "GET", "/api/"+url.PathEscape(conn.org())+"/streams?type=logs&fetchSchema=false", nil); err != nil {
 				return err

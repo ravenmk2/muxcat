@@ -1176,3 +1176,11 @@ func TestRequestContentType(t *testing.T) {
 		t.Fatalf("content type override lost = %v", env["data"])
 	}
 }
+
+func TestTimestampPrecision(t *testing.T) {
+	n := json.Number("1674213225158")
+	want := time.UnixMilli(1674213225158).Local().Format("2006-01-02 15:04:05.000 -07:00")
+	if got := formatTS(n); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

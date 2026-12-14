@@ -4,6 +4,8 @@ EMQX connector 通过 EMQX 5.x 的 HTTP API（`/api/v5`）接入，实现为纯 
 
 API 核对的权威来源：EMQX 5.8.6 开源版实例实测 + 官方 HTTP API 文档。
 
+指标和统计计数在文本和 JSON 输出中保留服务端整数精度。
+
 ## 配置模型（emqx.json）
 
 ```json

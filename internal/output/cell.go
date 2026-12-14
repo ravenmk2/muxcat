@@ -2,13 +2,17 @@ package output
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
+
+	"github.com/ravenmk2/muxcat/internal/jsonutil"
 )
 
 // CellStyle controls how tabular cells are formatted in text modes. It is
@@ -73,6 +77,8 @@ func (s *CellStyle) FormatCell(v any, dbType string, color bool) string {
 		return pal.String.Render(string(val))
 	case string:
 		return pal.String.Render(val)
+	case json.Number:
+		return pal.Number.Render(legacyCell(val))
 	case int, int8, int16, int32, int64,
 		uint, uint8, uint16, uint32, uint64,
 		float32, float64:
@@ -108,6 +114,12 @@ func legacyCell(v any) string {
 	}
 	if b, ok := v.([]byte); ok {
 		return string(b)
+	}
+	if n, ok := v.(json.Number); ok {
+		if i, exact := jsonutil.Integer(n); exact {
+			return strconv.FormatInt(i, 10)
+		}
+		return n.String()
 	}
 	return fmt.Sprint(v)
 }

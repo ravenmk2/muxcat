@@ -42,7 +42,7 @@ Text streaming only; --json is not supported.`,
 			if err != nil {
 				return err
 			}
-			_, conn, err := resolve(cfg, cli.FlagString(cmd, "conn"))
+			name, conn, err := resolve(cfg, cli.FlagString(cmd, "conn"))
 			if err != nil {
 				return err
 			}
@@ -53,6 +53,7 @@ Text streaming only; --json is not supported.`,
 			if err != nil {
 				return err
 			}
+			cl.read.Connection, cl.read.Stderr = name, cmd.ErrOrStderr()
 			if err := cl.ensureReady(cmd.Context()); err != nil {
 				return err
 			}

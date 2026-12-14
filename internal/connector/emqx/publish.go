@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
+	"github.com/ravenmk2/muxcat/internal/jsonutil"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
@@ -73,7 +74,7 @@ Blocked on readonly connections.`,
 			// "reason_code":16}: a normal result, rendered as data.
 			if len(r.body) > 0 {
 				var v map[string]any
-				if json.Unmarshal(r.body, &v) == nil {
+				if jsonutil.Unmarshal(r.body, &v) == nil {
 					for k, val := range v {
 						data[k] = val
 					}

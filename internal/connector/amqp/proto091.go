@@ -58,10 +58,7 @@ func (s *session091) ServerInfo() (product, version string) {
 }
 
 func (s *session091) DeclareQueue(_ context.Context, spec QueueSpec) error {
-	args := amqp091.Table{}
-	for k, v := range spec.Args {
-		args[k] = v
-	}
+	args := table091(spec.Args)
 	if spec.Type != "" {
 		args["x-queue-type"] = spec.Type
 	}
@@ -98,10 +95,7 @@ func (s *session091) QueueInfo(_ context.Context, name string) (*QueueInfo, erro
 }
 
 func (s *session091) DeclareExchange(_ context.Context, spec ExchangeSpec) error {
-	args := amqp091.Table{}
-	for k, v := range spec.Args {
-		args[k] = v
-	}
+	args := table091(spec.Args)
 	err := s.ch.ExchangeDeclare(spec.Name, spec.Type, spec.Durable, spec.AutoDelete, false, false, args)
 	if err != nil {
 		return classify091(err, s.password)
@@ -126,10 +120,7 @@ func (s *session091) ExchangeInfo(_ context.Context, name string) (*ExchangeInfo
 }
 
 func (s *session091) Bind(_ context.Context, exchange, queue, routingKey string, args map[string]any) (string, error) {
-	t := amqp091.Table{}
-	for k, v := range args {
-		t[k] = v
-	}
+	t := table091(args)
 	if err := s.ch.QueueBind(queue, routingKey, exchange, false, t); err != nil {
 		return "", classify091(err, s.password)
 	}
@@ -168,7 +159,7 @@ func publishing091(msg Outgoing) amqp091.Publishing {
 	p.Expiration = propString(props, "expiration")
 	p.UserId = propString(props, "user_id")
 	p.AppId = propString(props, "app_id")
-	if f, ok := props["priority"].(float64); ok {
+	if f, ok := props["priority"].(int64); ok {
 		p.Priority = uint8(f)
 	}
 	if t, ok := propTime(props); ok {
@@ -299,4 +290,26 @@ func (s *session091) NewReceiver(ctx context.Context, queue string) (Receiver, e
 		return nil, classify091(err, s.password)
 	}
 	return &receiver091{ch: s.ch, tag: tag, deliveries: deliveries}, nil
+}
+
+// AMQP 0.9.1 represents nested objects with its named field-table type.
+func table091(m map[string]any) amqp091.Table {
+	table := amqp091.Table{}
+	for k, v := range m {
+		table[k] = field091(v)
+	}
+	return table
+}
+func field091(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		return table091(x)
+	case []any:
+		fields := make([]any, len(x))
+		for i, item := range x {
+			fields[i] = field091(item)
+		}
+		return fields
+	}
+	return v
 }

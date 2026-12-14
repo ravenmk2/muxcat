@@ -60,7 +60,7 @@ Elasticsearch connector 通过 Elasticsearch REST API 接入，实现为纯 `net
 
 | 命令 | 参数 / flag | data 形状 |
 |---|---|---|
-| `es search <index>` | `-q/--query`（Lucene query_string）、`--file <path\|->`（完整 DSL body，`-` 读 stdin，stdin 为 TTY 时拒绝）、`--size`（默认 10）、`--from`（默认 0）、`--sort <field:asc\|desc>`（可重复，缺省 order 为 asc） | 始终 `POST /<index>/_search`。无 flag 时 match_all；`-q` 模式由客户端用 encoding/json 构造 DSL（不做字符串拼接）。`--query` 与 `--file` 互斥；`--file` 与 `--size/--from/--sort` 互斥（DSL body 自带分页排序）——均报 `CONFIG_INVALID`。文本模式渲染表格：`_id`、`_score` + 各 hit `_source` 顶层标量键的有序并集（上限 15 列；非标量值渲染为紧凑 JSON，缺失键为空格）。`hits.total` 兼容两种形态（7.x 裸数字与 8/9 `{"value","relation"}` 对象）；`relation=gte` 时消息为 `total >= N`。`--json` 为原始响应体；`meta.truncated` 在返回数 < total 时置位 |
+| `es search <index>` | `-q/--query`（Lucene query_string）、`--file <path\|->`（完整 DSL body，`-` 读 stdin，stdin 为 TTY 时拒绝）、`--size`（默认 10）、`--from`（默认 0）、`--sort <field:asc\|desc>`（可重复，缺省 order 为 asc） | 始终 `POST /<index>/_search`。无 flag 时 match_all；`-q` 模式由客户端用 encoding/json 构造 DSL（不做字符串拼接）。`--query` 与 `--file` 互斥；`--file` 与 `--size/--from/--sort` 互斥（DSL body 自带分页排序）——均报 `CONFIG_INVALID`。文本模式渲染表格：`_id`、`_score` + 显式选择的 `_source`、`fields` 和实际返回的 hit fields（数组保留为紧凑 JSON）。缺失的显式列显示 `NULL`，同名的 fields 值用 `fields.` 前缀区别。其余顶层源字段按名称排序补列。`hits.total` 兼容两种形态（7.x 裸数字与 8/9 `{"value","relation"}` 对象）；`relation=gte` 时消息为 `total >= N`。`--json` 为原始响应体；`meta.truncated` 在返回数 < total 时置位 |
 
 ### index / doc / cluster 组
 
@@ -96,7 +96,7 @@ Elasticsearch connector 通过 Elasticsearch REST API 接入，实现为纯 `net
 ## 已知限制
 
 - 无客户端版本适配层：本期覆盖的 API（_search、_cat、_cluster/health、GET /<index>、_doc）在 ES 7.x/8.x/9.x 字节级一致；其余写入/管理类操作经 `request` 透传，请求体语义由用户按服务端版本把握。
-- `search` 文本表格的 `_source` 列上限 15 列（取键名排序并集），宽文档用 `--json` 取原始响应；`--file` 模式的分页/排序由 DSL body 自带，`--size/--from/--sort` 不与其组合。
+- `search` 文本表格的 动态 `_source` 字段补至 15 列，显式列和返回的 hit fields 可超过该上限，宽文档用 `--json` 取原始响应；`--file` 模式的分页/排序由 DSL body 自带，`--size/--from/--sort` 不与其组合。
 - `--compat` 不在客户端与服务端版本对账；不兼容时依赖服务端 406 按 raw 语义呈现。
 - 单次响应体上限 64MB；错误消息中的 body 截断 512 字符。
 - 大结果集需用户侧分页（`--size/--from`、search_after、scroll、PIT 等），`search` 仅做 size/from 分页，深度翻页用 `request` 自行组织。

@@ -159,14 +159,14 @@ func validateProps(props map[string]any) error {
 		}
 		switch k {
 		case "priority":
-			f, ok := v.(float64)
-			if !ok || f != float64(int64(f)) || f < 0 || f > 255 {
+			f, ok := v.(int64)
+			if !ok || f < 0 || f > 255 {
 				return output.NewError(output.CodeConfigInvalid,
 					"--props priority must be an integer between 0 and 255", "")
 			}
 		case "timestamp":
 			switch v := v.(type) {
-			case float64: // unix seconds
+			case int64, float64: // unix seconds
 			case string: // RFC 3339
 				if _, err := time.Parse(time.RFC3339, v); err != nil {
 					return output.NewError(output.CodeConfigInvalid,
@@ -197,6 +197,8 @@ func propString(props map[string]any, key string) string {
 // propTime resolves the timestamp prop to a time.Time.
 func propTime(props map[string]any) (time.Time, bool) {
 	switch v := props["timestamp"].(type) {
+	case int64:
+		return time.Unix(v, 0), true
 	case float64:
 		return time.Unix(int64(v), 0), true
 	case string:

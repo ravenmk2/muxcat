@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/ravenmk2/muxcat/internal/jsonutil"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
@@ -107,8 +108,8 @@ func waitQueue(ctx context.Context, cl *client, path, id string) (int64, error) 
 				return 0, output.NewError(output.CodeQueryError, msg, "")
 			}
 			if ex, ok := m["executable"].(map[string]any); ok {
-				if n, ok := ex["number"].(float64); ok && n > 0 {
-					return int64(n), nil
+				if n, ok := jsonutil.Int64(ex["number"]); ok && n > 0 {
+					return n, nil
 				}
 			}
 		case isNotFound(err):
@@ -147,9 +148,9 @@ func buildByQueueID(ctx context.Context, cl *client, path string, qid int64) (in
 		if !ok {
 			continue
 		}
-		if q, ok := b["queueId"].(float64); ok && int64(q) == qid {
-			if n, ok := b["number"].(float64); ok && n > 0 {
-				return int64(n), true, nil
+		if q, ok := jsonutil.Int64(b["queueId"]); ok && q == qid {
+			if n, ok := jsonutil.Int64(b["number"]); ok && n > 0 {
+				return n, true, nil
 			}
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
+	"github.com/ravenmk2/muxcat/internal/jsonutil"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
@@ -23,7 +24,7 @@ func newQueryValuesCmd() *cobra.Command {
 have". --fields is required and comma-separated; the time window
 flags match query and default to the last hour. Text modes merge
 the response into one field, value, count table (count is empty
-with --no-count).`,
+with --no-count). Numeric field values retain their JSON precision.`,
 		Args: cli.ExactArgs(1, "<stream>", "stream"),
 		Example: `  muxcat openobserve query values app_logs --fields level --last 24h
   muxcat openobserve query values app_logs --fields level,code --keyword err
@@ -70,7 +71,7 @@ with --no-count).`,
 				q.Set("type", streamType)
 			}
 			path := fmt.Sprintf("/api/%s/%s/_values?%s", url.PathEscape(conn.org()), url.PathEscape(args[0]), q.Encode())
-			resp, err := cl.do(cmd.Context(), "GET", path, nil)
+			resp, err := cl.readRequest(cmd.Context(), "GET", path, nil, windowDetails(startT, endT))
 			if err != nil {
 				return err
 			}
@@ -84,7 +85,7 @@ with --no-count).`,
 					} `json:"values"`
 				} `json:"hits"`
 			}
-			if err := json.Unmarshal(resp.body, &parsed); err != nil {
+			if err := jsonutil.Unmarshal(resp.body, &parsed); err != nil {
 				return output.NewError(output.CodeQueryError,
 					"response is not valid JSON: "+err.Error(), "")
 			}

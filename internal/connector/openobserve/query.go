@@ -1,9 +1,7 @@
 package openobserve
 
 import (
-	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -48,10 +46,15 @@ window, or give --start-time/--end-time as unix microseconds,
 RFC3339, a negative duration like -1h, or now. --from/--size page
 the hits.
 
-Text modes render a dynamic table (_timestamp pinned as the first
-column, nested values as compact JSON); --json carries the raw
-_search response. Server error hints and suggestions are passed
-through in error.hint for self-correction.`,
+Text modes retain simple SELECT fields and AS aliases, including missing
+columns (NULL). _timestamp comes first. It and recognizable MIN/MAX of
+_timestamp show local time with microseconds and a UTC offset.
+--json carries the raw search response.
+
+A disconnect before any response bytes triggers one retry within the
+original timeout. Errors report the connection, absolute time window,
+elapsed time, retry count and available trace/request IDs. A successful
+retry reports these details on stderr.`,
 		Args: cobra.MaximumNArgs(1),
 		Example: `  muxcat openobserve query "SELECT * FROM app_logs" --last 15m
   muxcat openobserve query "SELECT level, count(*) FROM app_logs GROUP BY level" --start-time -6h
@@ -94,24 +97,20 @@ through in error.hint for self-correction.`,
 			if err != nil {
 				return err
 			}
-			resp, err := cl.do(cmd.Context(), "POST", "/api/"+url.PathEscape(conn.org())+"/_search", reqBody)
+			resp, err := cl.search(cmd, "/api/"+url.PathEscape(conn.org())+"/_search", reqBody, startT, endT)
 			if err != nil {
 				return err
 			}
-
-			var parsed struct {
-				Hits []json.RawMessage `json:"hits"`
+			if cli.JSONMode(cmd) {
+				limit := cli.FlagLimit(cmd)
+				return cli.RenderResult(cmd, &output.Result{JSONData: resp.raw}, meta(name, start, limit > 0 && len(resp.Hits) > limit))
 			}
-			if err := json.Unmarshal(resp.body, &parsed); err != nil {
-				return output.NewError(output.CodeQueryError,
-					"response is not valid JSON: "+err.Error(), "")
-			}
-			cols, rows := hitsToTable(parsed.Hits)
+			cols, rows := hitsToTable(resp.Hits, projection(sql))
 			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
-				Columns:  cols,
-				Rows:     rows,
-				JSONData: json.RawMessage(resp.body),
+				Columns:   cols,
+				Rows:      rows,
+				CellStyle: &output.CellStyle{NullText: "NULL"},
 			}, meta(name, start, truncated))
 		},
 	}
@@ -233,105 +232,4 @@ func isAllDigits(s string) bool {
 		}
 	}
 	return true
-}
-
-// hitsToTable builds the dynamic table for text modes: _timestamp pinned as
-// the first column, the remaining columns in order of first appearance
-// (document order within each hit). _timestamp cells are rendered as local
-// human-readable time; nested objects/arrays become compact JSON strings.
-// The JSON envelope bypasses this table and carries the raw response.
-func hitsToTable(hits []json.RawMessage) ([]string, [][]any) {
-	var order []string
-	seen := map[string]bool{}
-	hasTS := false
-	type parsedHit struct {
-		keys   []string
-		values map[string]any
-	}
-	parsed := make([]parsedHit, 0, len(hits))
-	for _, raw := range hits {
-		keys, err := orderedKeys(raw)
-		if err != nil {
-			continue
-		}
-		var values map[string]any
-		if err := json.Unmarshal(raw, &values); err != nil {
-			continue
-		}
-		for _, k := range keys {
-			if k == "_timestamp" {
-				hasTS = true
-				continue
-			}
-			if !seen[k] {
-				seen[k] = true
-				order = append(order, k)
-			}
-		}
-		parsed = append(parsed, parsedHit{keys, values})
-	}
-	cols := order
-	if hasTS {
-		cols = append([]string{"_timestamp"}, order...)
-	}
-	rows := make([][]any, 0, len(parsed))
-	for _, h := range parsed {
-		row := make([]any, len(cols))
-		for j, col := range cols {
-			row[j] = cellValue(col, h.values[col])
-		}
-		rows = append(rows, row)
-	}
-	return cols, rows
-}
-
-// orderedKeys returns the top-level keys of a JSON object in document order
-// (encoding/json maps lose it).
-func orderedKeys(raw []byte) ([]string, error) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	t, err := dec.Token()
-	if err != nil {
-		return nil, err
-	}
-	if d, ok := t.(json.Delim); !ok || d != '{' {
-		return nil, fmt.Errorf("not a JSON object")
-	}
-	var keys []string
-	for dec.More() {
-		t, err := dec.Token()
-		if err != nil {
-			return nil, err
-		}
-		key, ok := t.(string)
-		if !ok {
-			return nil, fmt.Errorf("unexpected token %v", t)
-		}
-		keys = append(keys, key)
-		var skip any
-		if err := dec.Decode(&skip); err != nil {
-			return nil, err
-		}
-	}
-	return keys, nil
-}
-
-// cellValue converts a hit field into a table cell: scalars pass through,
-// nested values become compact JSON strings, and numeric _timestamp values
-// become local human-readable time with millisecond precision.
-func cellValue(col string, v any) any {
-	switch val := v.(type) {
-	case map[string]any, []any:
-		b, err := json.Marshal(val)
-		if err != nil {
-			return fmt.Sprintf("%v", val)
-		}
-		return string(b)
-	case float64:
-		if col == "_timestamp" {
-			return time.UnixMicro(int64(val)).Local().Format("2006-01-02 15:04:05.000")
-		}
-		return val
-	default:
-		return v
-	}
 }

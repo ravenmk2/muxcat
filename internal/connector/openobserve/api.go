@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
+	"github.com/ravenmk2/muxcat/internal/jsonutil"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
@@ -45,14 +46,16 @@ func fetchSpec(cmd *cobra.Command) (string, Connection, map[string]any, error) {
 	resp, err := cl.do(cmd.Context(), "GET", "/api-doc/openapi.json", nil)
 	if err != nil {
 		if resp != nil && resp.status == 404 {
-			return "", Connection{}, nil, output.NewError(output.CodeQueryError,
-				"this server does not expose an OpenAPI spec at /api-doc/openapi.json",
-				"the spec endpoint exists on recent OpenObserve versions; explore endpoints in the official docs: https://openobserve.ai/docs/reference/api/")
+			e := output.ToError(err)
+			e.Code = output.CodeQueryError
+			e.Message = "this server does not expose an OpenAPI spec: " + e.Message
+			e.Hint = "explore endpoints in the official docs: https://openobserve.ai/docs/reference/api/"
+			return "", Connection{}, nil, e
 		}
 		return "", Connection{}, nil, err
 	}
 	var spec map[string]any
-	if err := json.Unmarshal(resp.body, &spec); err != nil {
+	if err := jsonutil.Unmarshal(resp.body, &spec); err != nil {
 		return "", Connection{}, nil, output.NewError(output.CodeQueryError,
 			"OpenAPI spec is not valid JSON: "+err.Error(), "")
 	}

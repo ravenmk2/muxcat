@@ -3,14 +3,17 @@ package elasticsearch
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
-	"sort"
+	"path"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
+	"github.com/ravenmk2/muxcat/internal/jsonutil"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
@@ -25,8 +28,10 @@ func newSearchCmd() *cobra.Command {
 		Long: `Search an index with a Lucene query_string (-q) or a full
 request body (--file). The two are mutually exclusive; --file owns the
 whole DSL body, so --size/--from/--sort cannot be combined with it.
-The result table holds _id, _score and the union of scalar _source keys
-(capped at 15 columns; use --json for wider documents).`,
+The table includes _id, _score, requested _source and fields columns,
+and returned hit fields. Missing explicit columns show NULL. Extra
+_source columns fill the remaining 15-column budget. --json carries
+the complete response and preserves numeric precision.`,
 		Args: cli.ExactArgs(1, "<index>", "index"),
 		Example: `  muxcat es search app-logs --query "level:error" --size 20
   muxcat es search app-logs -q "status:[500 TO 599]" --sort "@timestamp:desc"
@@ -78,7 +83,7 @@ The result table holds _id, _score and the union of scalar _source keys
 			if err != nil {
 				return err
 			}
-			columns, rows := searchTable(sr.hits)
+			columns, rows := searchTable(sr.hits, requestedColumns(body)...)
 			message := fmt.Sprintf("%d hits (total %d, %d ms)", len(sr.hits), sr.total, sr.took)
 			if sr.relation == "gte" {
 				message = fmt.Sprintf("%d hits (total >= %d, %d ms)", len(sr.hits), sr.total, sr.took)
@@ -143,11 +148,12 @@ type searchHit struct {
 	id     string
 	score  any
 	source map[string]any
+	fields map[string]any
 }
 
 // searchResult is the parsed _search response.
 type searchResult struct {
-	raw      any
+	raw      json.RawMessage
 	took     int64
 	timedOut bool
 	total    int64
@@ -168,25 +174,25 @@ func parseSearchResponse(raw []byte) (*searchResult, error) {
 				ID     string         `json:"_id"`
 				Score  any            `json:"_score"`
 				Source map[string]any `json:"_source"`
+				Fields map[string]any `json:"fields"`
 			} `json:"hits"`
 		} `json:"hits"`
 	}
-	if err := json.Unmarshal(raw, &decoded); err != nil {
+	if err := jsonutil.Unmarshal(raw, &decoded); err != nil {
 		return nil, output.NewError(output.CodeQueryError,
 			"response is not valid JSON: "+err.Error(), "")
 	}
 	total, relation := parseHitsTotal(decoded.Hits.Total)
-	var generic any
-	_ = json.Unmarshal(raw, &generic)
+
 	sr := &searchResult{
-		raw:      generic,
+		raw:      json.RawMessage(raw),
 		took:     decoded.Took,
 		timedOut: decoded.TimedOut,
 		total:    total,
 		relation: relation,
 	}
 	for _, h := range decoded.Hits.Hits {
-		sr.hits = append(sr.hits, searchHit{id: h.ID, score: h.Score, source: h.Source})
+		sr.hits = append(sr.hits, searchHit{id: h.ID, score: h.Score, source: h.Source, fields: h.Fields})
 	}
 	return sr, nil
 }
@@ -210,36 +216,156 @@ func parseHitsTotal(raw json.RawMessage) (int64, string) {
 	return 0, "eq"
 }
 
-// searchTable flattens hits into table columns and rows: _id, _score, then
-// the sorted union of top-level _source keys (capped at maxSourceColumns).
-// Non-scalar values render as compact JSON; missing keys yield empty cells.
-func searchTable(hits []searchHit) ([]string, [][]any) {
-	keySet := map[string]bool{}
-	for _, h := range hits {
-		for k := range h.source {
-			keySet[k] = true
+// searchColumn identifies the namespace as well as the field name. A
+// formatted fields value and its original _source value may differ.
+type searchColumn struct {
+	name  string
+	field bool
+}
+
+func requestedColumns(body []byte) []searchColumn {
+	var dsl struct {
+		Source any   `json:"_source"`
+		Fields []any `json:"fields"`
+	}
+	if jsonutil.Unmarshal(body, &dsl) != nil {
+		return nil
+	}
+	var cols []searchColumn
+	var excludes []string
+	add := func(v any, field bool) {
+		name, ok := v.(string)
+		if !field {
+			for _, pattern := range excludes {
+				if matches, _ := path.Match(pattern, name); matches || strings.HasPrefix(name, pattern+".") {
+					return
+				}
+			}
+		}
+		if ok && name != "" && !strings.ContainsAny(name, "*?") {
+			cols = append(cols, searchColumn{name, field})
 		}
 	}
-	keys := make([]string, 0, len(keySet))
-	for k := range keySet {
-		keys = append(keys, k)
+	source := dsl.Source
+	if filter, ok := source.(map[string]any); ok {
+		switch x := filter["excludes"].(type) {
+		case string:
+			excludes = []string{x}
+		case []any:
+			for _, v := range x {
+				if pattern, ok := v.(string); ok {
+					excludes = append(excludes, pattern)
+				}
+			}
+		}
+		source = filter["includes"]
 	}
-	sort.Strings(keys)
-	if len(keys) > maxSourceColumns {
-		keys = keys[:maxSourceColumns]
+	if list, ok := source.([]any); ok {
+		for _, v := range list {
+			add(v, false)
+		}
+	} else {
+		add(source, false)
 	}
+	for _, v := range dsl.Fields {
+		if obj, ok := v.(map[string]any); ok {
+			v = obj["field"]
+		}
+		add(v, true)
+	}
+	return cols
+}
 
-	columns := append([]string{"_id", "_score"}, keys...)
+func searchTable(hits []searchHit, selected ...searchColumn) ([]string, [][]any) {
+	var cols []searchColumn
+	seen := map[searchColumn]bool{}
+	add := func(c searchColumn) {
+		if !seen[c] {
+			cols = append(cols, c)
+			seen[c] = true
+		}
+	}
+	for _, c := range selected {
+		add(c)
+	}
+	explicit := len(cols)
+	sourceKeys, fieldKeys := map[string]bool{}, map[string]bool{}
+	for _, h := range hits {
+		for k := range h.source {
+			sourceKeys[k] = true
+		}
+		for k := range h.fields {
+			fieldKeys[k] = true
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(fieldKeys)) {
+		add(searchColumn{k, true})
+	}
+	for _, k := range slices.Sorted(maps.Keys(sourceKeys)) {
+		if len(cols) >= max(maxSourceColumns, explicit) {
+			break
+		}
+		add(searchColumn{k, false})
+	}
+	headers := []string{"_id", "_score"}
+	used := map[string]bool{"_id": true, "_score": true}
+	for _, c := range cols {
+		label := c.name
+		prefix := "_source."
+		if c.field {
+			prefix = "fields."
+			if sourceKeys[label] || seen[searchColumn{label, false}] {
+				label = prefix + label
+			}
+		}
+		for used[label] {
+			label = prefix + label
+		}
+		used[label] = true
+		headers = append(headers, label)
+	}
 	rows := make([][]any, 0, len(hits))
 	for _, h := range hits {
-		row := make([]any, 0, len(columns))
-		row = append(row, h.id, cellValue(h.score))
-		for _, k := range keys {
-			row = append(row, cellValue(h.source[k]))
+		row := []any{h.id, cellValue(h.score)}
+		for i, c := range cols {
+			var v any
+			if c.field {
+				v = h.fields[c.name]
+			} else {
+				v = sourceValue(h.source, c.name)
+			}
+			if v == nil && i < explicit {
+				row = append(row, "NULL")
+			} else {
+				row = append(row, cellValue(v))
+			}
 		}
 		rows = append(rows, row)
 	}
-	return columns, rows
+	return headers, rows
+}
+
+func sourceValue(value any, name string) any {
+	switch v := value.(type) {
+	case map[string]any:
+		if exact, ok := v[name]; ok {
+			return exact
+		}
+		if key, rest, ok := strings.Cut(name, "."); ok {
+			return sourceValue(v[key], rest)
+		}
+	case []any:
+		var values []any
+		for _, entry := range v {
+			if child := sourceValue(entry, name); child != nil {
+				values = append(values, child)
+			}
+		}
+		if len(values) > 0 {
+			return values
+		}
+	}
+	return nil
 }
 
 // cellValue renders a _source value for a table cell: scalars as-is,

@@ -104,7 +104,7 @@ readonly 连接的拦截点在**拨号前**（`resolveTarget` 之后）：`inser
 
 ### 文档渲染
 
-- 文本模式：首列 `_id`（仅当所有文档都含 `_id`），随后是顶层字段的并集（按首次出现顺序，封顶 15 列；超出的字段数在 Message 中提示 `+N more fields, use --json`）。标量直接渲染（string / int32 / int64 / float64 / bool / nil→`null` / DateTime→RFC3339 / ObjectID→hex）；其余（子文档、数组、Decimal128、Binary 等）渲染为紧凑 relaxed Extended JSON 字符串；文档缺失的字段显示为空单元格。
+- 文本模式优先保留显式投影的顶层字段（含聚合末尾的 `$project`）。字段缺失时显示 `null`；点路径使用所属顶层文档列。所有文档都含 `_id` 或显式选择 `_id` 时，它位于首列。其余顶层字段按首次出现顺序补至 15 列。BSON DateTime 按 UTC 展示并保留毫秒，嵌套对象和数组使用紧凑 Extended JSON。
 - `--json`：每篇文档经 relaxed Extended JSON 往返转换为标准 JSON（ObjectID 为 `{"$oid":"..."}` 等 Extended JSON 形态），envelope `data` 为文档数组，`meta.truncated` 标记截断。
 - `--limit`（默认 1000，0 = 不限）：query 服务端 `SetLimit(n+1)` 探测截断；aggregate 游标侧多读一篇判断。截断时渲染前 n 篇并置 `meta.truncated: true`。
 

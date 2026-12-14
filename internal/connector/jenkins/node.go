@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
+	"github.com/ravenmk2/muxcat/internal/jsonutil"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
@@ -85,7 +86,7 @@ func nodeStatus(n map[string]any) string {
 
 // executors renders executor usage as "busy/total".
 func executors(n map[string]any) string {
-	total, _ := n["numExecutors"].(float64)
+	total, _ := jsonutil.Int64(n["numExecutors"])
 	busy := 0
 	if exs, ok := n["executors"].([]any); ok {
 		for _, e := range exs {

@@ -1,13 +1,13 @@
 package elasticsearch
 
 import (
-	"encoding/json"
 	"fmt"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
+	"github.com/ravenmk2/muxcat/internal/jsonutil"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
@@ -55,7 +55,7 @@ func newClusterHealthCmd() *cobra.Command {
 				return err
 			}
 			var body map[string]any
-			if err := json.Unmarshal(resp.body, &body); err != nil {
+			if err := jsonutil.Unmarshal(resp.body, &body); err != nil {
 				return output.NewError(output.CodeQueryError,
 					"response is not valid JSON: "+err.Error(), "")
 			}

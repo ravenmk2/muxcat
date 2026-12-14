@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
+	"github.com/ravenmk2/muxcat/internal/jsonutil"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
@@ -91,11 +92,11 @@ func queueState(q map[string]any) string {
 
 // queueWaiting renders inQueueSince (millisecond epoch) as a humanized age.
 func queueWaiting(v any) string {
-	f, ok := v.(float64)
+	f, ok := jsonutil.Int64(v)
 	if !ok || f <= 0 {
 		return ""
 	}
-	d := time.Since(time.UnixMilli(int64(f))).Round(time.Second)
+	d := time.Since(time.UnixMilli(f)).Round(time.Second)
 	if d < 0 {
 		d = 0
 	}
