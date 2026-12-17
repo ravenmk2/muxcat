@@ -139,7 +139,7 @@ JSON 数字参数按原数值发送，计数和响应中的大整数在文本及
 |---|---|---|---|
 | `rmq policy ls` | `--vhost --operator` | `GET /api/policies[/<v>]`（`--operator` 切 `/api/operator-policies`） | 文本列 `name, vhost, pattern, apply_to, priority, definition`（definition 紧凑 JSON） |
 | `rmq policy show <name>` | `--vhost --operator` | `GET /api/policies/<v>/<name>`（`--operator` 切 `/api/operator-policies/<v>/<name>`） | 全量 JSON |
-| `rmq policy set <name>` | `--vhost --pattern --definition '<json>'（均必填） --priority 0 --apply-to all\|queues\|exchanges\|classic_queues\|quorum_queues\|streams --operator` | `PUT /api/policies/<v>/<name>`（`--operator` 切 `/api/operator-policies/<v>/<name>`），body `{pattern, definition, priority, apply-to}` | `{policy, vhost, set: true}` |
+| `rmq policy set <name>` | `--vhost`（默认 `/`）；`--pattern --definition '<json>'`（均必填），`--priority 0 --apply-to all\|queues\|exchanges\|classic_queues\|quorum_queues\|streams --operator` | `PUT /api/policies/<v>/<name>`（`--operator` 切 `/api/operator-policies/<v>/<name>`），body `{pattern, definition, priority, apply-to}` | `{policy, vhost, set: true}` |
 | `rmq policy delete <name>`（别名 `del`/`rm`） | `--vhost --operator` | `DELETE /api/policies/<v>/<name>`（`--operator` 切 `/api/operator-policies/<v>/<name>`） | `{policy, vhost, deleted: true}` |
 
 ### user 组
@@ -148,10 +148,12 @@ JSON 数字参数按原数值发送，计数和响应中的大整数在文本及
 |---|---|---|---|
 | `rmq user ls` | — | `GET /api/users` | 文本列 `name, tags, is_internal`（tags 字符串/数组两种形状均容忍） |
 | `rmq user show <name>` | — | `GET /api/users/<name>` | 全量 JSON |
-| `rmq user add <name>` | `--password --tags a,b` | `PUT /api/users/<name>`，body `{password, tags}`（tags 逗号串；空密码省略字段）。**create-only**：先 GET 探测，用户已存在时报 `CONFIG_INVALID`，不会 upsert/清密码 | `{user, tags, created: true}` + Message（无密码时提示用户暂不能登录） |
+| `rmq user add <name>` | `--password --tags a,b` | `PUT /api/users/<name>`，body `{password, tags}`（tags 逗号串；空密码省略字段）。交互结束后先 GET 探测，已存在时返回 `CONFIG_INVALID`，创建时发送 `If-None-Match: *` | `{user, tags, created: true}` + Message（无密码时提示用户暂不能登录） |
 | `rmq user passwd <name>` | `--password` | 先 `GET /api/users/<name>` 取现有 tags 随 PUT 回传（改密码不洗角色），再 `PUT /api/users/<name>` 覆盖密码；空密码报 `CONFIG_INVALID`（否则服务端走 clear_password 静默清密码） | `{user, password_changed: true}` |
 | `rmq user delete <name>`（别名 `del`/`rm`） | — | `DELETE /api/users/<name>` | `{user, deleted: true}` |
 
+- `user add` 在同一配置目录使用独立文件锁保护 GET 与 PUT，并发创建时后到者报错。服务端返回 409 或 412 时按创建冲突处理。若服务端忽略条件请求，其他客户端仍可能在两次请求间创建同名用户。应避免并发更改同一用户，省略密码的 PUT 可能清空已有密码。
+- `user add` 和 `user passwd` 的 PUT 失败时仅报告状态码和本地提示，避免服务端错误正文回显提交的密码。
 - 密码处理与 conn add 同规：`--password` 明文 flag 打 stderr 警告；TTY 下无 flag 走 huh 密码框；任何输出不回显密码。`user passwd` 非交互缺 `--password` 报 `MISSING_ARGUMENT`。
 
 ### permission 组
@@ -195,6 +197,8 @@ rmq health [check] [--aliveness --vhost V]
 
 ### request
 
+`--json` 保留响应正文，对 `Set-Cookie`、授权头和 API key 等敏感响应头脱敏。响应正文可能包含敏感数据。`--file -` 要求 stdin 已重定向或接入管道。读取正文超时返回 `TIMEOUT`，超过 64 MiB 返回 `QUERY_ERROR`。
+
 ```
 rmq request <method> <path> [--file <path|->] [--content-type <mime>]
 ```
@@ -227,7 +231,7 @@ RabbitMQ 错误体为 `{"error":"...","reason":"..."}`，classifyStatus 解析�
 | 健康检查失败（503 + status:failed） | `QUERY_ERROR`（reason 进消息/hint） | 5 |
 | 连接拒绝、无此主机 | `CONNECT_FAILED` | 3 |
 | 超时（客户端或 context deadline） | `TIMEOUT` | 3 |
-| 其余非 2xx（如 400 bad_request） | `QUERY_ERROR`（reason 进消息与 hint） | 5 |
+| 其余非 2xx（如 400 bad_request） | `QUERY_ERROR`（一般错误保留脱敏后的 reason，用户密码写入除外） | 5 |
 | readonly 连接的写操作（declare/delete/purge/publish/bind/unbind/close/vhost add/delete、queue get 破坏性 ackmode、policy set/delete、user add/passwd/delete、permission set/delete、definitions import、request 非 GET/HEAD） | `READONLY_VIOLATION` | 5 |
 | request 的非 2xx 完成交换 | 不报错（data 原样报告 status） | 0 |
 

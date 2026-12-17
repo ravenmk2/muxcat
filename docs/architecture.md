@@ -17,7 +17,7 @@ muxcat 是一个面向基础设施后端的统一命令行客户端：以内置 
 - JSON 配置文件权限为 0600（Windows 上尽力而为），通过临时文件 + rename 原子写入，使用两空格缩进。主配置的读改写和密钥初始化共用配置目录中的 `.config.lock`，防止并发命令覆盖选择或生成多把文件密钥。
 - 各 Connector 通过 `config.Store` 读取强类型模型。添加、删除、修改凭据和切换默认连接按文件独立加锁，交互完成后在锁内重读、复查、校验并原子写入。删除或修改凭据时如果目标连接或实例已被替换则中止，删除默认连接后按名称排序选择下一个。
 - `config set` 校验写入后的完整文档，保留大整数精度。修改密钥来源必须使用 `config key` 子命令，整体替换 `props` 也不能改变来源。
-- `muxcat config validate [file...]` 用 `go:embed` 进二进制的 JSON Schema（Draft 2020-12，`schema/` 目录）校验，无参时校验配置目录下全部已知文件。编译结果按文件类型在进程内复用。非空凭据需要符合 `enc:v1:` 的格式，实际解密由 `doctor` 验证。失败时单个 JSON envelope 同时包含校验表格和错误。
+- `muxcat config validate [file...]` 用 `go:embed` 进二进制的 JSON Schema（Draft 2020-12，`schema/` 目录）校验，无参时校验配置目录下全部已知文件。编译结果按文件类型在进程内复用。非空凭据需要符合 `enc:v1:` 的格式，实际解密由 `doctor` 验证。`props.defaults.timeout` 使用自定义格式 `positive-go-duration`，`config set` 和 `config validate` 均按 Go duration 校验正值。手工写入无效超时时，命令使用内置默认值，仍可用 `config set` 修复。失败时单个 JSON envelope 同时包含校验表格和错误。
 
 ## 新增连接
 
@@ -59,9 +59,11 @@ muxcat 是一个面向基础设施后端的统一命令行客户端：以内置 
 - Envelope 固定形状：
   `{ok, data, meta:{connector, connection, elapsed_ms, truncated}, error:{code, message, hint?}}`。
   成功时省略 `error`，没有数据时省略 `data`，部分失败时两者可同时出现；`hint` 可选；query 类命令的 data 为 `columns`（带 type）+ `rows` 二维数组 + `row_count` + `rows_affected`（查询路径为 `0`，DML 路径为影响行数）。
-- 输出模式：`--output auto|table|plain|tsv|json`，`--json` 为快捷方式且优先于一切；解析优先级 flag > `props.defaults.output` > auto；auto 时 TTY→table、非 TTY→plain。
+- 输出模式：`--output auto|table|plain|tsv|json`，`--json` 为快捷方式且优先于一切；解析优先级 flag > `props.defaults.output` > auto；auto 时 TTY→table、非 TTY→plain。显式 `--output auto` 也能覆盖配置文件中的默认模式。
 - 表格结果使用 `--output tsv` 导出时，表头和数据采用相同的制表分隔格式。包含制表符、换行或双引号的字段用双引号包围，字段内的双引号写成两个双引号，与 SQL 的 `--stream tsv` 一致。
-- Elasticsearch、OpenObserve、RabbitMQ 和 Jenkins 的 `request --json` 将 JSON 响应体嵌入 `data.body`，保留数值精度和字段顺序。非 UTF-8 响应体使用 Base64，并附带 `data.body_encoding = "base64"`。响应头中的 cookie、授权头和 API key 会脱敏。
+- Elasticsearch、OpenObserve、RabbitMQ 和 Jenkins 的 `request --json` 将 JSON 响应体嵌入 `data.body`，保留数值精度和字段顺序。非 UTF-8 响应体使用 Base64，并附带 `data.body_encoding = "base64"`。响应头中的 Cookie、Set-Cookie、授权头和 API key 会脱敏。`request` 的响应正文属于调用方主动请求的数据，包括非 2xx 响应，保留原始业务字段。调用方应妥善处理可能含敏感数据的响应。当前不保存或复用 Cookie 会话。
+- 专用 HTTP 命令的错误消息、hint 和重试诊断会遮盖已知连接凭据、认证令牌和 Basic 编码值。写操作复用脱敏逻辑，不引入读取重试。登录、RabbitMQ 用户密码写入及带敏感参数的 Jenkins 构建失败时，不引用服务端错误正文。
+- HTTP 命令从 `--file -` 或 `--sql-file -` 读取时单独检查标准输入。即使 stdout 重定向，stdin 仍是终端时也会拒绝读取。
 - 裸值渲染：`Result.Value` 为单键 map 且标记 `Bare` 时，文本模式（plain/tsv/table）只输出值本身、不带 `key:` 标签（如 `redis get` 直接输出值），nil 值输出空行；JSON envelope 不受影响。
 - SQLite 的两种驱动均用 `[]byte` 表示 BLOB，使用 `CellStyle.AllBytesBinary` 让扫描和渲染都按值识别二进制。MySQL 和 Postgres 仍按列类型判断。
 - SQL 查询的 JSON 与 JSONL 用 `0x` 前缀的大写十六进制保留非 UTF-8 文本的原始字节。非有限浮点数以字符串 `"NaN"`、`"+Inf"`、`"-Inf"` 表示，有限浮点数仍输出 JSON 数值。日期时间字符串支持负年份和五位以上年份。
@@ -70,9 +72,9 @@ muxcat 是一个面向基础设施后端的统一命令行客户端：以内置 
 - 颜色由 `props.defaults.color`（auto|always|never）、`--no-color` 和 `NO_COLOR` 环境变量共同决定，非 TTY 强制无色。Lip Gloss v2 渲染样式前由调用方判断是否启用颜色，不修改全局颜色配置。开启颜色后，文本模式按 `Result.Syntax` 选择 Chroma 语法高亮器（如 redis get 的 JSON 值），由 termenv 探测终端色彩能力和背景。
 - degraded result（携带部分数据的失败）：命令可产出部分结果仍以错误结束（如 `etcd endpoint status` 部分 endpoint 失败）。实现：`cli.RenderPartial` —— 文本模式先正常渲染部分结果到 stdout、再返回错误由 stderr 输出 `Error:`/`Hint:`；JSON 模式不渲染，把 `Result.Payload()` 挂到 `*output.Error.Data`，root 的 exitError 将其写入 failure envelope 的 `data`（ok:false + data + error）。
 
-- 命令执行前解析输出模式及全局限制，拒绝负数 `--limit` 和非正 `--timeout`。失败和成功共用输出模式，部分失败保留 `meta`。命令执行期间复用本次读取的默认值，修改输出默认值后按新值渲染。
+- 命令执行前解析输出模式及全局限制，拒绝负数 `--limit` 和非正 `--timeout`。命令未知、选项解析或参数数量错误返回退出码 2，输出模式不受错误选项与 `--json` 的先后顺序影响。失败和成功共用输出模式，部分失败保留 `meta`。命令执行期间复用本次读取的默认值，修改输出默认值后按新值渲染。
 - MySQL、Postgres 和 SQLite 的 `query` 共享结果扫描及 DML 输出。单条 `WITH` 语句按最外层操作和 `RETURNING` 子句判断是否返回结果集，流式参数校验和执行共用该判断。对有结果集的语句，可选 `--stream jsonl`（每行一个数组，按原列序保留同名列）或 `--stream tsv`（含表头，特殊字符按带引号的制表分隔格式转义）。流式输出遵循 `--limit`，没有 envelope，错误时可能已有部分输出。JSON 默认模式可显式用 `--output plain` 覆盖。
-- Elasticsearch、OpenObserve、RabbitMQ、Jenkins、EMQX、Nacos 的 HTTP 响应体上限为 64 MiB。超限返回 `QUERY_ERROR`，不返回截断内容。涉及写入的请求需先核对服务端结果再决定是否重试。
+- Elasticsearch、OpenObserve、RabbitMQ、Jenkins、EMQX、Nacos 的 HTTP 响应体上限为 64 MiB。超限返回 `QUERY_ERROR`，不返回截断内容。收到响应头后读取正文超时仍返回 `TIMEOUT`（退出码 3）。涉及写入的请求需先核对服务端结果再决定是否重试。
 
 ## 退出码与错误码
 
@@ -97,7 +99,7 @@ Elasticsearch、OpenObserve、Jenkins、RabbitMQ、EMQX 和 Nacos 的专用 HTTP
 
 - module `github.com/ravenmk2/muxcat`；`CGO_ENABLED=0` 为构建/测试/发布基线。
 - 版本注入：`-ldflags "-s -w -X main.version=<ver>"`，代码中 `var version = "dev"` 兜底；release 由 goreleaser 按 tag 构建。
-- SQLite 双驱动：`modernc.org/sqlite`（纯 Go，`!cgo`）与 `mattn/go-sqlite3`（`cgo`）由 build constraint 自动切换；DSN 只用 `_pragma=` 公共交集。
+- SQLite 双驱动：`modernc.org/sqlite`（纯 Go，`!cgo`）与 `mattn/go-sqlite3`（`cgo`）由 build constraint 自动切换；文件数据库按驱动分别设置 DSN，均开启外键约束并设置 5000 毫秒的锁等待超时。
 
 ## 帮助信息约定
 

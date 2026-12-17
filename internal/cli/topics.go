@@ -13,7 +13,8 @@ func newHelpTopics() []*cobra.Command {
 			Long: `Every muxcat command prints its result in one of four output modes,
 selected with --output (auto|table|plain|tsv|json) or --json (shortcut
 for --output json). auto renders table on a TTY and degrades to plain
-off-TTY. Colors are TTY-only; piped output is always clean.
+off-TTY. Explicit --output auto overrides the configured default.
+Colors are TTY-only; piped output is always clean.
 
 With --json each result uses a single envelope on stdout:
 
@@ -55,7 +56,8 @@ to stderr with a non-zero exit code; with --json the envelope carries
   Hint: <how to fix>        (when available)
 
 With --json, --output json or a JSON default, the failure arrives as the envelope with "ok": false and
-error {code, message, hint} (see: muxcat help output).
+error {code, message, hint} (see: muxcat help output). This includes
+unknown commands and invalid arguments, which exit with code 2.
 
 Exit codes:
 

@@ -65,7 +65,7 @@ PostgreSQL connector（PG 12+，已在 16 / 17 / 18 实测），基于纯 Go 驱
 3. 无参数且无 `--file` 时：stdin 非 TTY（管道/重定向）则读 stdin，TTY 报 `MISSING_ARGUMENT`（hint 给出三种用法）
 4. 位置参数与 `--file` 同时出现 → `MISSING_ARGUMENT`
 
-文件/stdin 读到的文本与内联 SQL 走同一条分流路径。**单语句限制**：每次调用只执行一条语句，多语句脚本由服务端报错并归类 `QUERY_ERROR`。
+文件/stdin 读到的文本与内联 SQL 走同一条分流路径。**单语句限制**：每次调用只执行一条语句，多语句脚本由服务端报错并归类 `QUERY_ERROR`。`execute` 和 `query` 的 Exec 分支先通过预备语句让 PostgreSQL 解析整条输入，拒绝批量执行。字符串或函数体中的分号交由数据库解析。
 
 ### query 流式输出
 
@@ -149,7 +149,7 @@ PostgreSQL connector（PG 12+，已在 16 / 17 / 18 实测），基于纯 Go 驱
 
 ### settings [pattern]
 
-`SELECT name, setting, unit, source FROM pg_settings`；pattern 为**客户端**大小写不敏感子串过滤（不是 LIKE 通配）。列 `name | value | unit | source`（unit 可为 NULL）；JSON `{"settings": {name: value}}`。
+`SELECT name, setting, unit, source FROM pg_settings`；pattern 为**客户端**大小写不敏感子串过滤（不是 LIKE 通配）。列 `name | value | unit | source`（unit 可为 NULL）；JSON `{"settings": {name: value}}`。`primary_conninfo` 可能包含复制凭据，非空值在文本和 JSON 中统一显示为 `***`，空值保持为空。
 
 ### activity
 

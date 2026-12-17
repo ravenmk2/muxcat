@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 
 	"charm.land/lipgloss/v2"
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/ravenmk2/muxcat/internal/connector"
 	"github.com/ravenmk2/muxcat/internal/output"
@@ -43,6 +45,12 @@ func RuntimeFrom(ctx context.Context) *Runtime {
 		return rt
 	}
 	return &Runtime{}
+}
+
+// StdinIsTerminal checks the input stream independently of output redirection.
+func StdinIsTerminal(cmd *cobra.Command) bool {
+	f, ok := cmd.InOrStdin().(*os.File)
+	return ok && isatty.IsTerminal(f.Fd())
 }
 
 // NewRoot builds the root command and mounts all subcommands.
@@ -95,7 +103,7 @@ muxcat <connector> <command> --help. Global contracts:
 
 	pf := root.PersistentFlags()
 	pf.StringP("conn", "c", "", "connection name (a connection of a connector instance)")
-	pf.String("output", "auto", "output mode: auto|table|plain|tsv|json")
+	pf.String("output", "auto", "output mode: auto|table|plain|tsv|json (explicit auto overrides configured output)")
 	pf.Bool("json", false, "shortcut for --output json; takes precedence over --output")
 	pf.Duration("timeout", DefaultTimeout, "positive command timeout")
 	pf.Int("limit", DefaultLimit, "maximum number of rows returned by queries (0 disables the cap)")
@@ -121,15 +129,46 @@ muxcat <connector> <command> --help. Global contracts:
 func Execute(version string) int {
 	root := NewRoot(version)
 	if cmd, err := root.ExecuteC(); err != nil {
-		return exitError(cmd, err)
+		return exitError(cmd, err, os.Args[1:])
 	}
 	return output.ExitOK
 }
 
-func exitError(cmd *cobra.Command, err error) int {
+// Cobra can fail before parsing any flags, or stop at the first invalid
+// value. ParseAll observes flag boundaries without setting any option again.
+func usageMode(cmd *cobra.Command, args []string, defs defaults) output.Mode {
+	flags := pflag.NewFlagSet("usage", pflag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.ParseErrorsAllowlist.UnknownFlagsHandling = pflag.IgnoreUnknownFlag
+	flags.AddFlagSet(cmd.Flags())
+	flags.AddFlagSet(cmd.Root().PersistentFlags())
+	var format string
+	var jsonOut bool
+	_ = flags.ParseAll(args, func(flag *pflag.Flag, value string) error {
+		switch flag.Name {
+		case "json":
+			jsonOut, _ = strconv.ParseBool(value)
+		case "output":
+			format = value
+			defs.output = ""
+		}
+		return nil
+	})
+	mode, _ := output.ResolveMode(format, jsonOut, defs.output, false)
+	return mode
+}
+
+func exitError(cmd *cobra.Command, err error, args []string) int {
 	e := output.ToError(err)
 	defs := commandDefaults(cmd)
 	mode, _ := resolveMode(cmd, defs)
+	if RuntimeFrom(cmd.Context()).defaults == nil {
+		mode = usageMode(cmd, args, defs)
+		if e.Code == output.CodeGeneral {
+			// Cobra errors can quote argument values, including credentials.
+			e = output.NewError(output.CodeMissingArgument, "invalid command or arguments", "see "+cmd.CommandPath()+" --help for usage")
+		}
+	}
 	if mode == output.ModeJSON {
 		env := output.Failure(e, e.Meta)
 		_ = output.WriteEnvelope(cmd.OutOrStdout(), env)

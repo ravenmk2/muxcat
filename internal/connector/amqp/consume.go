@@ -19,7 +19,7 @@ func newConsumeCmd() *cobra.Command {
 		Use:   "consume <queue>",
 		Short: "Consume messages from a queue (one-shot batch)",
 		Long: `Consume messages from a queue in one-shot mode: collect up to
---count messages or stop at --timeout, settle them all, and return
+--count messages (1-10000 on both protocols) or stop at --timeout, settle them all, and return
 one envelope.
 
 Settlement defaults to --requeue (non-destructive, allowed on
@@ -62,7 +62,7 @@ AMQP 1.0 supports Data sections and string or binary Value bodies.`,
 					"invalid --timeout: "+wait.String(), "examples: 5s, 1m (must be > 0)")
 			}
 
-			rcv, err := env.session.NewReceiver(env.ctx, args[0])
+			rcv, err := env.session.NewReceiver(env.ctx, args[0], count)
 			if err != nil {
 				return err
 			}

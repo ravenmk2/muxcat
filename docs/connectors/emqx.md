@@ -112,7 +112,7 @@ emqx pub <topic> (--payload s | --file f) [--qos 0|1|2] [--retain]
 client 持两对凭据（内存明文，来自 `enc:v1:` 解密），`send(ctx, method, path, params, body, requireDashboard)` 按请求选路：
 
 1. `requireDashboard=true`（机制预留，当前命令集不使用）：无 dashboard 凭据 → `AUTH_FAILED` + hint「该命令需要 dashboard 账号」；有 → 走 JWT 路径。
-2. 否则：有完整 API Key 对 → **每请求 HTTP Basic**（零 login 开销，首选）；无 → dashboard username/password **惰性 login**（`POST /api/v5/login` 换 Bearer JWT，缓存约 55 分钟，仅内存），401 时重登重试一次。
+2. 否则：有完整 API Key 对 → **每请求 HTTP Basic**（零 login 开销，首选）；无 → dashboard username/password **惰性 login**（`POST /api/v5/login` 换 Bearer JWT，缓存约 55 分钟，仅内存），401 时重登重试一次。403 直接返回 `AUTH_FAILED`，不会重新发送写请求。重新登录失败时返回登录错误。
 
 v1 命令集内所有端点两对凭据均可用；仅 `/api_key`、`/users` 管理端点强制 dashboard JWT（均在 v1 范围外）。
 

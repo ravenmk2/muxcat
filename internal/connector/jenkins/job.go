@@ -273,6 +273,7 @@ func newJobBuildCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "build <job>",
 		Short: "Trigger a build of a job (POST /job/.../build[WithParameters])",
+		Long:  "Trigger a build with optional parameters. With --wait, validate the positive --wait-timeout before submitting the build, then poll for its result.",
 		Args:  cli.ExactArgs(1, "<job>", "job"),
 		Example: `  muxcat jenkins job build my-job
   muxcat jenkins job build my-job --param ENV=uat --param TAG=v1.2.3
@@ -286,6 +287,14 @@ func newJobBuildCmd() *cobra.Command {
 			}
 			if conn.Readonly {
 				return readonlyErr("job build")
+			}
+			wait := cli.FlagBool(cmd, "wait")
+			var wt time.Duration
+			if wait {
+				wt, err = waitTimeout(cmd)
+				if err != nil {
+					return err
+				}
 			}
 			rawParams, _ := cmd.Flags().GetStringArray("param")
 			params, err := parseParams(rawParams)
@@ -307,11 +316,16 @@ func newJobBuildCmd() *cobra.Command {
 			endpoint := path + "/build"
 			if parameterized || len(params) > 0 {
 				// --param on a non-parameterized job still goes to
-				// buildWithParameters: the server's 400 is the honest
-				// answer and surfaces unchanged.
+				// buildWithParameters so Jenkins can validate the input.
 				endpoint = path + "/buildWithParameters"
 				if len(params) > 0 {
 					endpoint += "?" + params.Encode()
+				}
+			}
+			// A rejected build may echo parameters in a URL or error page.
+			for key, values := range params {
+				if sensitiveParamRe.MatchString(key) {
+					cl.sensitiveParams = append(cl.sensitiveParams, values...)
 				}
 			}
 			// A nil body still rides send(), so the crumb is attached.
@@ -323,7 +337,7 @@ func newJobBuildCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if !cli.FlagBool(cmd, "wait") {
+			if !wait {
 				return cli.RenderResult(cmd, &output.Result{
 					Value: map[string]any{
 						"queued":    true,
@@ -334,10 +348,6 @@ func newJobBuildCmd() *cobra.Command {
 				}, meta(name, start, false))
 			}
 
-			wt, err := waitTimeout(cmd)
-			if err != nil {
-				return err
-			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), wt)
 			defer cancel()
 			number, err := waitQueue(ctx, cl, path, id)

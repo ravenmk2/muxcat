@@ -22,7 +22,7 @@ func invoke(t *testing.T, args ...string) (int, string, string) {
 	cmd, err := root.ExecuteC()
 	code := 0
 	if err != nil {
-		code = exitError(cmd, err)
+		code = exitError(cmd, err, args)
 	}
 	return code, out.String(), stderr.String()
 }
@@ -120,4 +120,45 @@ func TestPreflightBeforeMutation(t *testing.T) {
 			t.Fatalf("side effect with %s", flag)
 		}
 	}
+}
+
+func TestEarlyUsageErrors(t *testing.T) {
+	t.Setenv("MUXCAT_HOME", t.TempDir())
+	for _, args := range [][]string{
+		{"config", "get", "defaults.output", "--limit", "bad", "--json"},
+		{"config", "get", "defaults.output", "--json", "--limit", "bad"},
+		{"--json", "unknown"},
+		{"unknown", "--output=json"},
+		{"config", "path", "s3cret", "--json"},
+		{"config", "path", "--bad-flag", "--output", "json"},
+	} {
+		code, out, stderr := invoke(t, args...)
+		var env output.Envelope
+		if code != output.ExitUsage || stderr != "" || strings.Contains(out, "s3cret") || json.Unmarshal([]byte(out), &env) != nil || env.OK || env.Error == nil {
+			t.Fatalf("bad usage response for %v, exit %d", args, code)
+		}
+	}
+	if code, out, stderr := invoke(t, "config", "path", "--limit", "bad", "--", "--json"); code != 2 || out != "" || stderr == "" {
+		t.Fatal("treated a positional argument as an output flag")
+	}
+}
+
+func TestExplicitAutoAndInvalidTimeout(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("MUXCAT_HOME", dir)
+	runConfig(t, "", "set", "defaults.output", "json")
+	code, out, _ := invoke(t, "config", "get", "defaults.output", "--output", "auto")
+	if code != 0 || strings.Contains(out, "\"ok\"") {
+		t.Fatal("auto did not override configured JSON")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"version":1,"props":{"defaults":{"timeout":"0s"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := invoke(t, "config", "validate"); code != 2 {
+		t.Fatal("zero default timeout passed validation")
+	}
+	if FlagTimeout(NewRoot("test")) != DefaultTimeout {
+		t.Fatal("nonpositive timeout was applied")
+	}
+	runConfig(t, "", "set", "defaults.timeout", "2s")
 }

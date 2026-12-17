@@ -101,9 +101,10 @@ type client struct {
 	// when the default CSRF protection is enabled. crumbTried remembers
 	// that /crumbIssuer was queried (servers without the crumb issuer
 	// answer 404, meaning no crumb is needed).
-	crumbField string
-	crumb      string
-	crumbTried bool
+	crumbField      string
+	crumb           string
+	crumbTried      bool
+	sensitiveParams []string
 }
 
 // newClient builds a client from an instance + connection, decrypting the
@@ -134,7 +135,9 @@ func newClient(cfg *Config, conn Connection, timeout time.Duration) (*client, er
 		c.token = string(plain)
 	}
 	c.read.Connector = "jenkins"
-	c.read.Secrets = func() []string { return []string{httpclient.BasicCredential(c.username, c.token), c.token, c.crumb} }
+	c.read.Secrets = func() []string {
+		return append([]string{httpclient.BasicCredential(c.username, c.token), c.token, c.crumb}, c.sensitiveParams...)
+	}
 	return c, nil
 }
 
@@ -167,7 +170,8 @@ func (c *client) do(ctx context.Context, method, path string, body []byte) (*res
 			return c.doOnce(ctx, method, path, body)
 		}, responseIDs)
 	}
-	return c.doOnce(ctx, method, path, body)
+	r, err := c.doOnce(ctx, method, path, body)
+	return r, c.read.RedactError(err)
 }
 
 func responseIDs(r *response) string { return httpclient.IDs(r.headers, "", "") }
@@ -178,7 +182,11 @@ func (c *client) doOnce(ctx context.Context, method, path string, body []byte) (
 		return r, err
 	}
 	if r.status < 200 || r.status >= 300 {
-		return r, classifyStatus(r.status, r.body)
+		if method == http.MethodPost && len(c.sensitiveParams) > 0 {
+			// A transformed parameter could survive literal replacement.
+			return r, classifyStatus(r.status, []byte("build request rejected"))
+		}
+		return r, classifyStatus(r.status, c.read.DiagnosticBody(r.body))
 	}
 	return r, nil
 }
@@ -246,7 +254,7 @@ func (c *client) roundTrip(ctx context.Context, method, path string, body []byte
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, rdr)
 	if err != nil {
-		return nil, output.NewError(output.CodeConfigInvalid, "invalid request path: "+path, "")
+		return nil, output.NewError(output.CodeConfigInvalid, "invalid request path", "")
 	}
 	if c.username != "" || c.token != "" {
 		req.SetBasicAuth(c.username, c.token)

@@ -14,7 +14,7 @@
           "properties": {
             "output": { "enum": ["auto", "table", "plain", "tsv", "json"] },
             "color": { "enum": ["auto", "always", "never"] },
-            "timeout": { "type": "string" },
+            "timeout": { "type": "string", "format": "positive-go-duration" },
             "limit": { "type": "integer", "minimum": 0 }
           },
           "additionalProperties": false

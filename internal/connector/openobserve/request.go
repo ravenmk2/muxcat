@@ -41,7 +41,9 @@ connections only GET/HEAD are allowed.
 Discover available endpoints from the server's OpenAPI spec first:
   muxcat o2 apidoc ls [--keyword k]   # list endpoints (method, path, summary)
   muxcat o2 apidoc show <path>        # show one endpoint's spec fragment
-With --json, non-UTF-8 bodies use base64 and include body_encoding.`,
+With --json, non-UTF-8 bodies use base64 and include body_encoding.
+Sensitive headers such as Set-Cookie are masked. Response bodies may
+contain sensitive data. Use --file - only with redirected or piped input.`,
 		Args: cli.ExactArgs(2, "<method> <path>", "method", "path"),
 		Example: `  muxcat openobserve request GET /api/default/streams
   muxcat openobserve request POST /api/default/app_logs/_json --file logs.json
@@ -51,12 +53,12 @@ With --json, non-UTF-8 bodies use base64 and include body_encoding.`,
 			method := strings.ToUpper(args[0])
 			if !validMethod(method) {
 				return output.NewError(output.CodeConfigInvalid,
-					"invalid method: "+args[0], "valid values: GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS")
+					"invalid HTTP method", "valid values: GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS")
 			}
 			path := args[1]
 			if !strings.HasPrefix(path, "/") {
 				return output.NewError(output.CodeConfigInvalid,
-					"path must start with /: "+path, "example: /api/default/streams")
+					"path must start with /", "example: /api/default/streams")
 			}
 
 			name, conn, cl, _, err := openForCmd(cmd)
@@ -79,7 +81,7 @@ With --json, non-UTF-8 bodies use base64 and include body_encoding.`,
 			// status; only transport failures become errors.
 			resp, err := cl.exchange(cmd.Context(), method, path, body)
 			if err != nil {
-				return err
+				return cl.read.RedactError(err)
 			}
 
 			result := httpclient.RawResult(resp.status, resp.headers, resp.body, cli.JSONMode(cmd))
@@ -96,7 +98,7 @@ func resolveBody(cmd *cobra.Command) ([]byte, error) {
 	file := cli.FlagString(cmd, "file")
 	switch {
 	case file == "-":
-		if cli.RuntimeFrom(cmd.Context()).TTY {
+		if cli.StdinIsTerminal(cmd) {
 			return nil, output.NewError(output.CodeMissingArgument,
 				"--file - reads the request body from stdin, but stdin is a terminal",
 				"pipe the body in, or pass a file path")

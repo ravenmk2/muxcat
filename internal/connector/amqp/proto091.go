@@ -279,7 +279,7 @@ func (r *receiver091) Receive(ctx context.Context) (DeliveryContext, error) {
 
 func (r *receiver091) Close() error { return r.ch.Cancel(r.tag, false) }
 
-func (s *session091) NewReceiver(ctx context.Context, queue string) (Receiver, error) {
+func (s *session091) NewReceiver(ctx context.Context, queue string, _ int) (Receiver, error) {
 	tag := fmt.Sprintf("muxcat-%d", time.Now().UnixNano())
 	deliveries, err := s.ch.ConsumeWithContext(ctx, queue, tag, false, false, false, false, nil)
 	if err != nil {

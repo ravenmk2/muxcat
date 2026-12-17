@@ -97,8 +97,7 @@ SQLite 原生行为是打开不存在的文件时静默创建空库，路径打�
 - `driver_cgo.go`（`//go:build cgo`）：`github.com/mattn/go-sqlite3`，driverName `sqlite3`。
 - `driver_nocgo.go`（`//go:build !cgo`）：`modernc.org/sqlite`，driverName `sqlite`。
 - 业务代码统一 `sql.Open(driverName, dsn)`，对驱动无感知；CI 与 release 固定 `CGO_ENABLED=0`（纯 Go 路径），CGO 路径由本地开发覆盖。
-- DSN 只用两驱动的 `_pragma=` 公共交集：
-  `file:<path>?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)`，readonly 追加 `&mode=ro`。`:memory:` 原样传递（测试用）。
+- 文件数据库启用外键约束，锁等待超时为 5000 毫秒。纯 Go 驱动使用 `_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)`，CGO 驱动使用 `_busy_timeout=5000&_foreign_keys=on`。readonly 追加 `&mode=ro`。`:memory:` 原样传递（测试用）。
 - 路径拼入 DSN 前转义 `%`、`?`、`#`，含特殊字符的文件名可用。
 
 ## 已知限制

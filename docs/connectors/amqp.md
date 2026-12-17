@@ -113,9 +113,10 @@ amqp exchange publish <name> --routing-key K (--payload P | --payload-file F)
 ### consume
 
 ```
-amqp consume <queue> [--count N（默认 1）] [--timeout 30s] [--ack|--reject|--requeue（默认）] [--file <dir>]
+amqp consume <queue> [--count N（默认 1，范围 1–10000）] [--timeout 30s] [--ack|--reject|--requeue（默认）] [--file <dir>]
 ```
 
+- AMQP 1.0 按 `--count` 分配初始接收额度，整批消息可在结算前收齐。`queue get` 只分配一条额度。
 - 一次性模式：收满 N 条或超时退出，envelope 一次返回；文本列 `exchange, routing_key, redelivered, payload`（payload 截断同 rmq 惯例）。**空队列超时**：一条都没收到且超时 → `TIMEOUT`（exit 3）；收到部分消息则正常返回已收部分。
 - 定居语义默认 `--requeue`（非破坏，readonly 可用）；`--ack`/`--reject` 破坏语义，readonly 拦截。
 - 1.0 消费时 message annotations 带 `x-exchange`/`x-routing-key`；0.9.1 从 delivery 字段取，输出列对齐。

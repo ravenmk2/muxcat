@@ -74,6 +74,8 @@ func dialV5(ctx context.Context, inst Instance, conn Connection, password string
 	return &clientV5{c: c, router: router, password: password}, nil
 }
 
+func (c *clientV5) Done() <-chan struct{} { return c.c.Done() }
+
 func (c *clientV5) Close() {
 	_ = c.c.Disconnect(&paho.Disconnect{ReasonCode: 0})
 }

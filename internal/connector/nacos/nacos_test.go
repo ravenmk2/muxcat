@@ -2,6 +2,7 @@ package nacos
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
 	"github.com/ravenmk2/muxcat/internal/output"
@@ -1240,5 +1242,24 @@ func TestListValidationAndExactWeights(t *testing.T) {
 	hosts, err := parseHosts([]any{map[string]any{"weight": "0.1234567890123456789"}})
 	if err != nil || hosts[0].Weight != json.Number("0.1234567890123456789") || hosts[0].Enabled != nil {
 		t.Fatal("instance value mismatch")
+	}
+}
+
+func TestWatchJSONDefaultAndCancellation(t *testing.T) {
+	setupEnv(t)
+	if _, err := runMuxcat(t, "config", "set", "defaults.output", "json"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runMuxcat(t, "nacos", "config", "watch", "app.yaml")
+	if err == nil || output.ToError(err).Code != output.CodeUnsupportedOperation || out != "" {
+		t.Fatal("watch must reject configured JSON before connecting")
+	}
+	for _, version := range []int{2, 3} {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		cl := &client{version: version, hc: &http.Client{Timeout: time.Second}, baseURL: "http://127.0.0.1"}
+		if _, err := waitChange(ctx, cl, "test", "group", "public", "", "1h"); err == nil {
+			t.Fatal("cancelled wait returned a normal poll result")
+		}
 	}
 }

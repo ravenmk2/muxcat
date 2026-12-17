@@ -299,9 +299,12 @@ func newRmqServer(t *testing.T) *rmqServer {
 		case p == "/api/users/alice" && r.Method == "GET":
 			writeJSON(w, `{"name":"alice","tags":["administrator"],"is_internal":false}`)
 		case p == "/api/users/leak" && r.Method == "PUT":
+			if r.Header.Get("If-None-Match") != "*" {
+				t.Error("missing creation precondition")
+			}
 			s.record(r)
 			w.WriteHeader(http.StatusBadRequest)
-			writeJSON(w, `{"error":"bad_request","reason":"validation failed"}`)
+			writeJSON(w, `{"error":"bad_request","reason":"validation failed: s3cret"}`)
 		case strings.HasPrefix(p, "/api/users/") && (r.Method == "PUT" || r.Method == "DELETE"):
 			s.record(r)
 			w.WriteHeader(http.StatusNoContent)
@@ -1374,7 +1377,7 @@ func TestUserAddErrorNoLeak(t *testing.T) {
 	s := newRmqServer(t)
 	s.addConn(t, "local")
 
-	const pw = "sup3r-secret"
+	const pw = "s3cret"
 	stdout, stderr, err := runMuxcatSE(t, "rmq", "user", "add", "leak", "--password", pw)
 	if err == nil {
 		t.Fatal("user add leak should fail")
@@ -1617,5 +1620,27 @@ func TestDeprecatedFeatures(t *testing.T) {
 	e := output.ToError(err)
 	if e.Code != output.CodeUnsupportedOperation || !strings.Contains(e.Hint, "3.13") {
 		t.Fatalf("deprecatedfeatures 404 error = %v", e)
+	}
+}
+
+func TestUserAddConflict(t *testing.T) {
+	setupEnv(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			w.WriteHeader(404)
+			return
+		}
+		if r.Header.Get("If-None-Match") != "*" {
+			t.Error("missing creation precondition")
+		}
+		http.Error(w, "s3cret", http.StatusPreconditionFailed)
+	}))
+	defer srv.Close()
+	if _, err := runMuxcat(t, "rmq", "conn", "add", "local", "--url", srv.URL, "--skip-test"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := runMuxcat(t, "rmq", "user", "add", "guest")
+	if err == nil || output.ToError(err).Code != output.CodeConfigInvalid || strings.Contains(err.Error(), "s3cret") {
+		t.Fatal("unsafe creation after conflict")
 	}
 }

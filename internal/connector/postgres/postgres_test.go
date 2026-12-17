@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
 	"github.com/ravenmk2/muxcat/internal/output"
@@ -662,4 +665,111 @@ func TestConnectorMounted(t *testing.T) {
 	if !strings.Contains(out, "postgres") {
 		t.Fatalf("connector ls should list postgres: %q", out)
 	}
+}
+
+// Exercise pgx through its wire protocol. A simple Query could execute the
+// whole batch, while Parse must reject it before any execution.
+func TestSingleStatementAndPrivateSettings(t *testing.T) {
+	setupEnv(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	addConn(t, "local", "--port", strconv.Itoa(ln.Addr().(*net.TCPAddr).Port), "--username", "guest", "--timeout", "3s")
+	for _, args := range [][]string{
+		{"execute", "SELECT 1; SELECT 2"},
+		{"query", "UPDATE sample SET value=1; SELECT 2"},
+		{"settings", "--json"}, {"settings", "--output", "plain"},
+	} {
+		done := make(chan bool, 1)
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				done <- false
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
+			done <- servePGTest(conn, args[0] == "settings")
+		}()
+		out, err := runMuxcat(t, append([]string{"postgres"}, args...)...)
+		if args[0] == "settings" {
+			if err != nil || !strings.Contains(out, "***") || strings.Contains(out, "s3cret") {
+				t.Fatal("unmasked or missing pg_settings result")
+			}
+		} else if err == nil || output.ToError(err).Code != output.CodeQueryError {
+			t.Fatal("expected multi-statement rejection")
+		}
+		select {
+		case ok := <-done:
+			if !ok {
+				t.Fatal("unexpected PostgreSQL request")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("client did not complete query")
+		}
+	}
+}
+
+func servePGTest(conn net.Conn, settings bool) bool {
+	b := pgproto3.NewBackend(conn, conn)
+	if _, err := b.ReceiveStartupMessage(); err != nil {
+		return false
+	}
+	ready := &pgproto3.ReadyForQuery{TxStatus: 'I'}
+	b.Send(&pgproto3.AuthenticationOk{})
+	b.Send(ready)
+	desc := &pgproto3.RowDescription{}
+	for _, s := range []string{"name", "setting", "unit", "source"} {
+		desc.Fields = append(desc.Fields, pgproto3.FieldDescription{Name: []byte(s), DataTypeOID: 25, DataTypeSize: -1, TypeModifier: -1})
+	}
+	finished := false
+	for b.Flush() == nil {
+		msg, err := b.Receive()
+		if err != nil {
+			return false
+		}
+		if finished {
+			if _, ok := msg.(*pgproto3.Sync); ok {
+				b.Send(ready)
+				return b.Flush() == nil
+			}
+			continue
+		}
+		switch m := msg.(type) {
+		case *pgproto3.Query:
+			if m.String != "-- ping" {
+				return false
+			}
+			b.Send(&pgproto3.EmptyQueryResponse{})
+			b.Send(ready)
+		case *pgproto3.Parse:
+			if !settings {
+				if !strings.Contains(m.Query, ";") {
+					return false
+				}
+				b.Send(&pgproto3.ErrorResponse{Severity: "ERROR", Code: "42601", Message: "multiple commands in prepared statement"})
+				finished = true
+				continue
+			}
+			b.Send(&pgproto3.ParseComplete{})
+		case *pgproto3.Describe:
+			if m.ObjectType == 'S' {
+				b.Send(&pgproto3.ParameterDescription{})
+			}
+			b.Send(desc)
+		case *pgproto3.Bind:
+			b.Send(&pgproto3.BindComplete{})
+		case *pgproto3.Execute:
+			b.Send(&pgproto3.DataRow{Values: [][]byte{[]byte("primary_conninfo"), []byte("password=s3cret"), nil, []byte("configuration file")}})
+			b.Send(&pgproto3.CommandComplete{CommandTag: []byte("SELECT 1")})
+			finished = true
+		case *pgproto3.Sync:
+			b.Send(ready)
+		default:
+			return false
+		}
+	}
+	return false
 }

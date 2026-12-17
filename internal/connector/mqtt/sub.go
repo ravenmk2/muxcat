@@ -1,6 +1,7 @@
 package mqtt
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"os"
@@ -25,7 +26,8 @@ payloads (base64 for non-UTF-8 bodies); --file writes payloads to a
 directory (0600). Existing files are never overwritten. On a write
 failure the batch removes only its own new files. A refused subscription
 returns QUERY_ERROR. Receiving no message before the timeout fails with
-TIMEOUT (exit 3). A streaming --follow mode is not implemented.
+TIMEOUT (exit 3). A lost connection returns CONNECT_FAILED with any
+messages collected so far. A streaming --follow mode is not implemented.
 
 The session is clean-start with a random client id (overridable
 with --client-id), so the batch only sees messages published inside
@@ -71,17 +73,9 @@ the subscription window (plus retained messages).`,
 				return err
 			}
 
-			timer := time.NewTimer(wait)
-			defer timer.Stop()
-			var collected []Message
-		collect:
-			for len(collected) < count {
-				select {
-				case m := <-received:
-					collected = append(collected, m)
-				case <-timer.C:
-					break collect
-				}
+			collected, receiveErr := collectMessages(env.ctx, env.client.Done(), received, count, wait)
+			if len(collected) == 0 && receiveErr != nil {
+				return receiveErr
 			}
 			if len(collected) == 0 {
 				return output.NewError(output.CodeTimeout,
@@ -112,6 +106,9 @@ the subscription window (plus retained messages).`,
 				res.Columns = nil
 				res.Message = fmt.Sprintf("wrote %d payload(s) to %s", len(files), strings.Join(files, ", "))
 			}
+			if receiveErr != nil {
+				return cli.RenderPartial(cmd, res, meta(env.name, start, true), receiveErr)
+			}
 			return cli.RenderResult(cmd, res, meta(env.name, start, false))
 		},
 	}
@@ -121,6 +118,34 @@ the subscription window (plus retained messages).`,
 	c.Flags().String("file", "", "create new payload files in this directory: <filter>-0.bin, <filter>-1.bin... (0600)")
 	addClientIDFlag(c)
 	return c
+}
+
+func collectMessages(ctx context.Context, done <-chan struct{}, received <-chan Message, count int, wait time.Duration) ([]Message, error) {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	var msgs []Message
+	for len(msgs) < count {
+		select {
+		case msg := <-received:
+			msgs = append(msgs, msg)
+		case <-done:
+			// Include messages already delivered to the callback before disconnect.
+			for len(msgs) < count && len(received) > 0 {
+				msgs = append(msgs, <-received)
+			}
+			if len(msgs) < count {
+				return msgs, output.NewError(output.CodeConnectFailed, "broker disconnected during subscription", "check connectivity and client ID uniqueness")
+			}
+		case <-ctx.Done():
+			if ctx.Err() == context.DeadlineExceeded {
+				return msgs, nil
+			}
+			return msgs, output.NewError(output.CodeQueryError, "subscription cancelled", "")
+		case <-timer.C:
+			return msgs, nil
+		}
+	}
+	return msgs, nil
 }
 
 // messageData builds the JSON view of a message: UTF-8 payloads travel as

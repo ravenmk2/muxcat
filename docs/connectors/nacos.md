@@ -52,7 +52,7 @@ JSON 响应中的大整数保留精度，包括命名空间的配额与配置数
 - **响应/错误体两套格式兼容**：Nacos envelope `{code,message,data}`（成功码为 0（v2/v3 envelope）或 200（部分 v1 console 端点），其余取 message 报错）与 Spring 标准错误 JSON `{timestamp,status,error,message,...}`（如 3.1.0 的 403）；`decodeData` 统一拆 envelope，`errDetail` 统一提取错误消息。响应体截断 512 字符、上限 64MB（同 jenkins）。
 - **实测应答差异**（以真实 2.2.0 / 2.5.1 / 3.1.0 / 3.2.4 校准）：3.x config get 的 envelope data 是**对象**（`{content, contentType, md5, ...}`，contentType 即服务端记录的配置格式，用于 `config get` 高亮与 `--json` 的 type 字段）而非 2.x 的裸内容串（2.x get 不带格式信息，格式按 dataId 后缀客户端推断，推断不出时再用 accurate 精确查询兜底取服务端 type）；3.x config 不存在时返回 **HTTP 200 + envelope code 20004**（映射为与 2.x 404 相同的 QUERY_ERROR not-found 形态）；3.x instance list 的 data 是**裸 hosts 数组**；3.x service list 的 data 是分页对象 `{totalCount, pageItems:[{name, groupName, ...}]}`；2.x `/v1/console/namespaces` 包 code:200 envelope。**blur 搜索是通配符语义**（`*`/`?`，裸词精确匹配）。
 - **列表搜索选型（2.x）**：老版本 2.x（实测 2.2.0）的 `search=blur` 列表项 **type 恒为 null**，`search=accurate` 正常返回 type（console 界面即用 accurate）。因此 2.x `config ls` 走 accurate，`--data-id` 的 blur 过滤改为客户端通配匹配（裸词包装为 `*word*` 的 substring 语义不变）；`config get` 的格式兜底同理走 accurate 精确查询（仅无后缀 dataId 触发，失败静默降级为不高亮）。3.x admin list 无此问题，仍用服务端 blur。
-- **认证重试**：已配置凭据时所有请求带 `Authorization: Bearer <token>`；收到 401/403 时重新登录并重试一次（token 过期/服务端重启）。错误密码两版都返回 403 + 误导性 "User not found!" 文案，**错误分类只看状态码不看文案**。
+- **认证重试**：已配置凭据时所有请求带 `Authorization: Bearer <token>`；收到 401/403 时重新登录并重试一次（token 过期/服务端重启）。重新登录失败时返回登录错误。错误密码两版都返回 403 + 误导性 "User not found!" 文案，**错误分类只看状态码不看文案**。
 
 ## 命令
 
@@ -80,7 +80,7 @@ JSON 响应中的大整数保留精度，包括命名空间的配额与配置数
 | `nacos config delete <dataId>` | `-g`、`--namespace` | `{dataId, group, namespace, deleted: true}` + Message；readonly 守卫 |
 | `nacos config watch <dataId>` | `-g`、`--namespace`、`--interval`（默认 5s，仅 3.x 生效） | 流式文本：先输出当前内容，内容变化时输出 `--- changed <ts> ---` + 新内容；Ctrl+C 优雅退出（码 0） |
 
-- **watch 实现**：2.x 用 HTTP 长轮询 `POST /nacos/v1/cs/configs/listener`（body `Listening-Configs=dataId\x02group\x02md5\x02tenant\x01`，头 `Long-Pulling-Timeout: 30000`；md5 变化时服务端提前返回变更坐标，否则 30s 空应答重新订阅），`--interval` 忽略。3.x 无该端点，降级为每 `--interval` 拉 client read API 比对 md5。配置不存在时从空内容开始监听（等创建）。watch 进程无 client 级超时（长轮询 30s 是设计内保持），长驻期间 token 按 tokenTtl 提前刷新。仅文本流，`--json` 报 `UNSUPPORTED_OPERATION`。
+- **watch 实现**：2.x 用 HTTP 长轮询 `POST /nacos/v1/cs/configs/listener`（body `Listening-Configs=dataId\x02group\x02md5\x02tenant\x01`，头 `Long-Pulling-Timeout: 30000`；md5 变化时服务端提前返回变更坐标，否则 30s 空应答重新订阅），`--interval` 忽略。3.x 无该端点，降级为每 `--interval` 拉 client read API 比对 md5。配置不存在时从空内容开始监听（等创建）。watch 进程无 client 级超时（长轮询 30s 是设计内保持），长驻期间 token 按 tokenTtl 提前刷新。仅文本流，`--json`、`--output json` 或默认 JSON 模式都会在连接前报 `UNSUPPORTED_OPERATION`，可用 `--output plain` 覆盖默认值。Ctrl+C 取消正在进行的 HTTP 请求或轮询等待并退出。
 
 ### service / instance / namespace 组
 
@@ -106,7 +106,7 @@ namespace 组有别名 `ns`（如 `muxcat nacos ns ls`）。
 | envelope code != 0 | `QUERY_ERROR`（消息为 envelope message） | 5 |
 | 其余非 2xx | `QUERY_ERROR`（body 截断 512 字符） | 5 |
 | readonly 连接的 config publish/delete | `READONLY_VIOLATION` | 5 |
-| watch 的 `--json` 输出 | `UNSUPPORTED_OPERATION` | 2 |
+| watch 的 JSON 输出（含配置默认值） | `UNSUPPORTED_OPERATION` | 2 |
 
 ## 已知限制
 

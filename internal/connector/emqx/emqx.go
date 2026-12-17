@@ -232,7 +232,8 @@ func (c *client) send(ctx context.Context, method, path string, params url.Value
 			return c.sendOnce(ctx, method, path, params, body, requireDashboard)
 		}, responseIDs)
 	}
-	return c.sendOnce(ctx, method, path, params, body, requireDashboard)
+	r, err := c.sendOnce(ctx, method, path, params, body, requireDashboard)
+	return r, c.read.RedactError(err)
 }
 
 func responseIDs(r *response) string { return httpclient.IDs(r.headers, "", "") }
@@ -261,10 +262,10 @@ func (c *client) sendBasic(ctx context.Context, method, path string, params url.
 	if r.status < 200 || r.status >= 300 {
 		if r.status == http.StatusUnauthorized || r.status == http.StatusForbidden {
 			return r, output.NewError(output.CodeAuthFailed,
-				fmt.Sprintf("HTTP %d: %s", r.status, errDetail(r.body)),
+				fmt.Sprintf("HTTP %d: %s", r.status, errDetail(c.read.DiagnosticBody(r.body))),
 				"check the connection's apiKey/apiSecret (a complete API key pair)")
 		}
-		return r, classifyStatus(r.status, r.body)
+		return r, classifyStatus(r.status, c.read.DiagnosticBody(r.body))
 	}
 	return r, nil
 }
@@ -286,22 +287,23 @@ func (c *client) sendBearer(ctx context.Context, method, path string, params url
 	if err != nil {
 		return r, err
 	}
-	if r.status == http.StatusUnauthorized || r.status == http.StatusForbidden {
+	if r.status == http.StatusUnauthorized {
 		c.token = ""
-		if lerr := c.login(ctx); lerr == nil {
-			r, err = c.requestAuth(ctx, method, path, params, body, attach)
-			if err != nil {
-				return r, err
-			}
+		if err := c.login(ctx); err != nil {
+			return nil, err
+		}
+		r, err = c.requestAuth(ctx, method, path, params, body, attach)
+		if err != nil {
+			return r, err
 		}
 	}
 	if r.status < 200 || r.status >= 300 {
 		if r.status == http.StatusUnauthorized || r.status == http.StatusForbidden {
 			return r, output.NewError(output.CodeAuthFailed,
-				fmt.Sprintf("HTTP %d: %s", r.status, errDetail(r.body)),
+				fmt.Sprintf("HTTP %d: %s", r.status, errDetail(c.read.DiagnosticBody(r.body))),
 				"check the connection's username/password (dashboard account)")
 		}
-		return r, classifyStatus(r.status, r.body)
+		return r, classifyStatus(r.status, c.read.DiagnosticBody(r.body))
 	}
 	return r, nil
 }
@@ -320,7 +322,7 @@ func (c *client) requestAuth(ctx context.Context, method, path string, params ur
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u, rdr)
 	if err != nil {
-		return nil, output.NewError(output.CodeConfigInvalid, "invalid request: "+err.Error(), "")
+		return nil, output.NewError(output.CodeConfigInvalid, "invalid request", "")
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")

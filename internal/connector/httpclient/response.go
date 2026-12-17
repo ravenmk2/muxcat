@@ -2,8 +2,11 @@
 package httpclient
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 
@@ -34,6 +37,10 @@ func ReadBody(r io.Reader) ([]byte, error) {
 func readLimited(r io.Reader, limit int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
+		var timeout net.Error
+		if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout() {
+			return nil, output.NewError(output.CodeTimeout, "timed out reading HTTP response", "check the server and --timeout; verify writes before retrying")
+		}
 		return nil, output.NewError(output.CodeQueryError, "failed to read response", "check the connection and retry")
 	}
 	if int64(len(data)) > limit {

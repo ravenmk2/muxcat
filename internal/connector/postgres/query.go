@@ -134,9 +134,8 @@ func newExecuteCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   `execute ["SQL"]`,
 		Short: "Execute a statement unconditionally via Exec (result sets are discarded)",
-		Long: `Execute one statement unconditionally via Exec: even SELECT goes
-through Exec, the result set is discarded, and only rows_affected is
-reported. The input channels are the same as query (positional
+		Long: `Execute one statement via Exec. Multi-statement scripts are rejected.
+Even SELECT discards the result set and reports only rows_affected. The input channels are the same as query (positional
 argument, --file <path>, --file -, piped stdin), and --db overrides
 the connection's database for this invocation.
 
@@ -205,7 +204,14 @@ func runRows(cmd *cobra.Command, ctx context.Context, db *sql.DB, connName, sqlT
 // dialing, and by the server-side read-only runtime parameter as a
 // fallback.
 func runExec(cmd *cobra.Command, ctx context.Context, db *sql.DB, connName, sqlText string, start time.Time) error {
-	res, err := db.ExecContext(ctx, sqlText)
+	// pgx uses the simple protocol for direct Exec with no parameters.
+	// Prepare forces PostgreSQL to parse exactly one statement before execution.
+	stmt, err := db.PrepareContext(ctx, sqlText)
+	if err != nil {
+		return classifyErr(err, "execution failed")
+	}
+	defer func() { _ = stmt.Close() }()
+	res, err := stmt.ExecContext(ctx)
 	if err != nil {
 		return classifyErr(err, "execution failed")
 	}

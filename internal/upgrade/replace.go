@@ -39,12 +39,6 @@ func probeWritable(dir string) error {
 	return nil
 }
 
-// cleanupStale removes a leftover <binary>.old from a previous Windows
-// upgrade. Best-effort; errors are ignored.
-func cleanupStale(target string) {
-	_ = os.Remove(target + ".old")
-}
-
 // copyFile copies src to dst with the given permissions.
 func copyFile(src, dst string, perm os.FileMode) error {
 	in, err := os.Open(src)

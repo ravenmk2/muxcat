@@ -307,7 +307,7 @@ func newSettingsCmd() *cobra.Command {
 		Short: "Show server settings, optionally filtered by a case-insensitive substring",
 		Long: `Show server settings (pg_settings). [pattern] is a client-side
 case-insensitive substring filter on the setting name, not a LIKE
-pattern.`,
+pattern. Nonempty primary_conninfo values are masked to protect credentials.`,
 		Args: cobra.MaximumNArgs(1),
 		Example: `  muxcat postgres settings max_connections
   muxcat postgres settings wal
@@ -334,6 +334,9 @@ pattern.`,
 					}
 					if pattern != "" && !strings.Contains(strings.ToLower(sName), pattern) {
 						continue
+					}
+					if sName == "primary_conninfo" && value != "" {
+						value = "***"
 					}
 					rows = append(rows, []any{sName, value, nullStr(unit), source})
 					settings[sName] = value

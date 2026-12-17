@@ -107,7 +107,7 @@ type Session interface {
 	// Get keeps the delivery open for settlement until Session.Close.
 	// (nil, nil) means the queue is empty.
 	Get(ctx context.Context, queue string) (DeliveryContext, error)
-	NewReceiver(ctx context.Context, queue string) (Receiver, error)
+	NewReceiver(ctx context.Context, queue string, count int) (Receiver, error)
 	// ServerInfo reports the broker product and version learned at
 	// handshake; either may be "".
 	ServerInfo() (product, version string)

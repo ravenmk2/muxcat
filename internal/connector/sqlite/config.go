@@ -99,13 +99,12 @@ func ExpandHome(p string) string {
 // file: URI query string when a path contains them.
 var dsnEscaper = strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23")
 
-// dsn builds a DSN from the _pragma= common subset supported by both
-// drivers; readonly connections get mode=ro.
+// dsn uses the selected driver options for file databases.
 func dsn(path string, readonly bool) string {
 	if path == ":memory:" {
 		return ":memory:"
 	}
-	d := "file:" + dsnEscaper.Replace(path) + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+	d := "file:" + dsnEscaper.Replace(path) + "?" + driverOptions
 	if readonly {
 		d += "&mode=ro"
 	}

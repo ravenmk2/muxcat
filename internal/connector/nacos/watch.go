@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"os/signal"
 	"strings"
 	"time"
 
@@ -29,14 +31,15 @@ holds the subscription for 30s and answers early on change; --interval
 is ignored). 3.x removed that endpoint, so watch degrades to polling
 the client read API every --interval (default 5s) and comparing md5.
 The login token is refreshed ahead of its ttl for long sessions.
-Text streaming only; --json is not supported.`,
+Text streaming only. JSON output is unsupported, including a configured
+JSON default. Use --output plain to override it.`,
 		Args: cli.ExactArgs(1, "<dataId>", "dataId"),
 		Example: `  muxcat nacos config watch app.yaml
   muxcat nacos config watch app.yaml -g BIZ_GROUP --interval 2s`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if cli.FlagBool(cmd, "json") || cli.FlagString(cmd, "output") == "json" {
+			if cli.JSONMode(cmd) {
 				return output.NewError(output.CodeUnsupportedOperation,
-					"config watch streams text and does not support JSON output", "")
+					"config watch streams text and does not support JSON output", "use --output plain to override a JSON default")
 			}
 			cfg, err := loadConfig()
 			if err != nil {
@@ -54,56 +57,63 @@ Text streaming only; --json is not supported.`,
 				return err
 			}
 			cl.read.Connection, cl.read.Stderr = name, cmd.ErrOrStderr()
-			if err := cl.ensureReady(cmd.Context()); err != nil {
-				return err
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
+			defer stop()
+			err = watchConfig(ctx, cmd, cl, args[0], groupOf(cmd), namespaceOf(cmd, conn))
+			if ctx.Err() == context.Canceled {
+				return nil
 			}
-			dataID := args[0]
-			group := groupOf(cmd)
-			namespace := namespaceOf(cmd, conn)
-
-			// Initial state; a missing config is watched from empty.
-			content, _, err := cl.api().configGet(cmd.Context(), dataID, group, namespace)
-			if err != nil {
-				if !isNotFound(err) {
-					return err
-				}
-				content = ""
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "# config %s does not exist yet; watching for creation\n", dataID)
-			}
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), content)
-			sum := md5Hex(content)
-
-			for {
-				changed, err := waitChange(cmd.Context(), cl, dataID, group, namespace, sum, cli.FlagString(cmd, "interval"))
-				if err != nil {
-					if cmd.Context().Err() != nil {
-						return nil
-					}
-					return err
-				}
-				if !changed {
-					continue
-				}
-				content, _, err = cl.api().configGet(cmd.Context(), dataID, group, namespace)
-				if err != nil {
-					if isNotFound(err) {
-						content = ""
-					} else {
-						return err
-					}
-				}
-				newSum := md5Hex(content)
-				if newSum == sum {
-					continue
-				}
-				sum = newSum
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "--- changed %s ---\n%s\n", time.Now().Format(time.RFC3339), content)
-			}
+			return err
 		},
 	}
 	addAddressFlags(c)
 	c.Flags().String("interval", "5s", "poll interval on 3.x servers (ignored on 2.x, which long-polls)")
 	return c
+}
+
+func watchConfig(ctx context.Context, cmd *cobra.Command, cl *client, dataID, group, namespace string) error {
+	if err := cl.ensureReady(ctx); err != nil {
+		return err
+	}
+
+	// Initial state; a missing config is watched from empty.
+	content, _, err := cl.api().configGet(ctx, dataID, group, namespace)
+	if err != nil {
+		if !isNotFound(err) {
+			return err
+		}
+		content = ""
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "# config %s does not exist yet; watching for creation\n", dataID)
+	}
+	_, _ = fmt.Fprintln(cmd.OutOrStdout(), content)
+	sum := md5Hex(content)
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		changed, err := waitChange(ctx, cl, dataID, group, namespace, sum, cli.FlagString(cmd, "interval"))
+		if err != nil {
+			return err
+		}
+		if !changed {
+			continue
+		}
+		content, _, err = cl.api().configGet(ctx, dataID, group, namespace)
+		if err != nil {
+			if isNotFound(err) {
+				content = ""
+			} else {
+				return err
+			}
+		}
+		newSum := md5Hex(content)
+		if newSum == sum {
+			continue
+		}
+		sum = newSum
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "--- changed %s ---\n%s\n", time.Now().Format(time.RFC3339), content)
+	}
 }
 
 // waitChange blocks until the config's content differs from sum. On 2.x
@@ -119,7 +129,7 @@ func waitChange(ctx context.Context, cl *client, dataID, group, namespace, sum, 
 		defer timer.Stop()
 		select {
 		case <-ctx.Done():
-			return false, nil
+			return false, ctx.Err()
 		case <-timer.C:
 		}
 		content, _, err := cl.api().configGet(ctx, dataID, group, namespace)
@@ -146,9 +156,6 @@ func longPoll(ctx context.Context, cl *client, dataID, group, namespace, sum str
 	}
 	r, err := cl.send(ctx, http.MethodPost, "/nacos/v1/cs/configs/listener", nil, body, headers)
 	if err != nil {
-		if ctx.Err() != nil {
-			return false, nil
-		}
 		return false, err
 	}
 	return strings.TrimSpace(string(r.body)) != "", nil

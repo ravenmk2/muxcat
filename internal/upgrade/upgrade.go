@@ -125,7 +125,6 @@ func Apply(ctx context.Context, c *Client, p *Plan, opts Options, onProgress fun
 	if err := probeWritable(filepath.Dir(target)); err != nil {
 		return nil, err
 	}
-	cleanupStale(target)
 
 	tmp, err := os.MkdirTemp("", "muxcat-upgrade-*")
 	if err != nil {

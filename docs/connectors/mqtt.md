@@ -67,7 +67,7 @@ mqtt pub <topic> (--payload P | --payload-file F | --payload -) [--qos 0|1|2] [-
 mqtt sub <topic-filter> [--count N（默认 1，上限 10000）] [--timeout 30s] [--qos 0|1|2（默认 1）] [--file <dir>] [--client-id id]
 ```
 
-- 一次性模式：收满 N 条或超时退出，envelope 一次返回；文本列 `topic, qos, retained, payload`（payload 截断 1KiB，非 UTF-8 报大小；`--json` 全量，二进制 base64 + `payload_encoding`）。**0 条超时** → `TIMEOUT`（exit 3），hint 提示放宽 `--timeout` 或检查 topic filter；收到部分消息则正常返回已收部分。
+- 一次性模式：收满 N 条或超时退出，envelope 一次返回；文本列 `topic, qos, retained, payload`（payload 截断 1KiB，非 UTF-8 报大小；`--json` 全量，二进制 base64 + `payload_encoding`）。**0 条超时** → `TIMEOUT`（exit 3），hint 提示放宽 `--timeout` 或检查 topic filter；正常超时时若已收到部分消息则返回成功。订阅中途断线返回 `CONNECT_FAILED`（退出码 3），保留已接收的消息或文件清单，有部分数据时标记 `meta.truncated`。
 - `--file <dir>` 每消息新建文件 0600（`<filter>-0.bin`…，filter 中非 `[a-zA-Z0-9-_.]` 字符转 `_`），envelope 给文件路径列表。遇到重名或写入失败时保留已有文件，清理本批已新建的文件。短会话收到消息后由库自动确认，导出失败无法保证重新投递。
 - 两种协议均检查 SUBACK，订阅被拒时直接返回 `QUERY_ERROR`。MQTT 5 共享订阅按 broker 投递的实际主题显示。
 - 会话为 clean start + 随机 clientID，批模式只收订阅窗口内的新消息（及 retained 消息）；窗口内断连不做重订阅（短会话模型，库 auto-reconnect 关闭）。

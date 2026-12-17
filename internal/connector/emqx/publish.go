@@ -108,7 +108,7 @@ func resolvePayload(cmd *cobra.Command) (string, error) {
 		return "", output.NewError(output.CodeMissingArgument,
 			"--payload and --file are mutually exclusive", "pass exactly one payload source")
 	case payload == "-", file == "-":
-		if cli.RuntimeFrom(cmd.Context()).TTY {
+		if cli.StdinIsTerminal(cmd) {
 			return "", output.NewError(output.CodeMissingArgument,
 				"- reads the payload from stdin, but stdin is a terminal",
 				"pipe the payload in, or pass a literal string / a file path")

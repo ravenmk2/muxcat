@@ -23,6 +23,8 @@ type Message struct {
 type Client interface {
 	// Close disconnects the session; it never fails fatally.
 	Close()
+	// Done signals loss of the connection during a subscription.
+	Done() <-chan struct{}
 	// Publish sends one message; for QoS 1/2 it returns after the broker
 	// acknowledgment (PUBACK/PUBCOMP).
 	Publish(ctx context.Context, topic string, payload []byte, qos byte, retain bool) error

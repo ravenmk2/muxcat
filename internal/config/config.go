@@ -284,12 +284,6 @@ func SetMain(path, value string) error {
 		if err := schema.Validate(MainFile, data); err != nil {
 			return err
 		}
-		if v, ok := Get(doc, "props.defaults.timeout"); ok {
-			text, _ := v.(string)
-			if d, err := time.ParseDuration(text); err != nil || d <= 0 {
-				return output.NewError(output.CodeConfigInvalid, "defaults.timeout must be a positive duration", "examples: 5s, 1m")
-			}
-		}
 		return Save(MainFile, doc)
 	})
 }

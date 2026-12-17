@@ -49,7 +49,7 @@ API 核对的权威来源：Jenkins 实例自身的 `/api/` 文档入口 + 官�
 |---|---|---|---|
 | `jk job ls` | `--folder F`（从该 folder 开始列）、`--class C`（按 class 列筛选，如 `workflow-job`；客户端筛选，folder 递归不受影响） | `GET {prefix}/api/json?tree=jobs[name,fullName,url,color,buildable,lastBuild[number,result,timestamp,building]]` | `--json` 为入口响应保留原字段，另附 `listing`，按递归顺序应用 `--class` 和 `--limit`；文本列 `full_name, class, status, last_build` |
 | `jk job show <job>` | — | `GET /job/.../api/json?tree=displayName,...,property[parameterDefinitions[...]]` | `--json` 为结构化 Value（参数默认值已脱敏）；文本为 `key: value` 列表，嵌套结构紧凑 JSON |
-| `jk job build <job>` | `--param k=v`（可重复）、`--wait`、`--wait-timeout`（默认 10m） | 先 `GET /job/.../api/json?tree=property[parameterDefinitions[name]]` 探测是否参数化：参数化（含 multibranch 分支 job）→ `POST buildWithParameters`（无 `--param` 时 query 为空，按默认值触发——参数化 job 的裸 `POST /build` 会被 Stapler 以 400 "Nothing is submitted" 拒绝）；非参数化 → `POST /build`（此时仍带 `--param` 走 buildWithParameters，服务端 400 原样上浮）。探测失败（如 404）直接上浮 | 无 `--wait`：`{queued, queue_id, queue_url}`；`--wait`：构建汇总 `{job, number, result, duration, url, timestamp}`（见「--wait 语义」） |
+| `jk job build <job>` | `--param k=v`（可重复）、`--wait`、`--wait-timeout`（默认 10m） | 先 `GET /job/.../api/json?tree=property[parameterDefinitions[name]]` 探测是否参数化：参数化（含 multibranch 分支 job）→ `POST buildWithParameters`（无 `--param` 时 query 为空，按默认值触发——参数化 job 的裸 `POST /build` 会被 Stapler 以 400 "Nothing is submitted" 拒绝）；非参数化 → `POST /build`（此时仍带 `--param` 走 buildWithParameters，服务端 400 按查询错误处理）。探测失败（如 404）直接上浮 | 无 `--wait`：`{queued, queue_id, queue_url}`；`--wait`：构建汇总 `{job, number, result, duration, url, timestamp}`（见「--wait 语义」） |
 | `jk job enable <job>` / `jk job disable <job>` | — | `POST /job/.../enable\|disable`（Jenkins 应答 302 跳 job 页，http client 自动跟随） | `{job, enabled: true\|false}` + Message |
 
 - `job ls` 对 folder（含 multibranch，`_class` 匹配）按 fullName 递归拉取，最大递归深度 10。缺少 fullName 时按父目录和 name 拼接。命中深度或行数限制时设置 `meta.truncated`。
@@ -77,7 +77,7 @@ build 引用支持别名：`last`→`lastBuild`、`lastSuccessful`、`lastFailed
 
 `jk job build <job> --wait` 的轮询流程：
 
-1. `POST build[WithParameters]` 返回 201 + `Location: /queue/item/{id}/`，解析出 queue id（Location 形态异常报 `QUERY_ERROR`，header 原值不入错误消息）。
+1. `--wait` 开启时，提交前先校验 `--wait-timeout` 必须大于零。参数名匹配敏感字段规则时，构建提交失败不会输出服务端错误正文。`POST build[WithParameters]` 返回 201 + `Location: /queue/item/{id}/`，解析出 queue id（Location 形态异常报 `QUERY_ERROR`，header 原值不入错误消息）。
 2. **waitQueue**：每 2s 轮询 `GET /queue/item/{id}/api/json?tree=executable[number,url],cancelled,why`，直到拿到 `executable.number`；`cancelled=true` 报 `QUERY_ERROR`（why 附进消息）。**queue item 404 不视为错误**：执行器空闲时 item 可能在首次轮询前（毫秒级）就已出队——这是常见路径而非边缘竞态。404 时回退到 `GET {jobPath}/api/json?tree=builds[number,queueId]{,20}`，在最近 build 记录里按 `queueId` 匹配我们的 queue id（build 记录中 queueId 为数字类型，统一转 int64 比较）找到对应 build 号；本轮找不到则继续轮询。
 3. **waitBuild**：每 1s 轮询 `GET {path}/{n}/api/json?tree=number,...,building`，直到 `building=false && result!=null`。
 
@@ -96,6 +96,8 @@ build 引用支持别名：`last`→`lastBuild`、`lastSuccessful`、`lastFailed
 | `jk node ls` | `GET /computer/api/json?tree=computer[displayName,offline,temporarilyOffline,idle,numExecutors,executors[currentExecutable[...]],description]` | `--json` 原样；文本列 `name, status(online/offline/temp-offline), idle, executors(busy/total，缺少忙碌信息时为 ?/total), description` |
 
 ### request
+
+`--json` 保留响应正文，对 `Set-Cookie`、授权头和 API key 等敏感响应头脱敏。响应正文可能包含敏感数据。`--file -` 要求 stdin 已重定向或接入管道。读取正文超时返回 `TIMEOUT`，超过 64 MiB 返回 `QUERY_ERROR`。
 
 ```
 jk request <method> <path> [--file <path|->] [--content-type <mime>]

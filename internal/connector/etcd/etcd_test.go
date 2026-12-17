@@ -688,3 +688,14 @@ func TestEndpointClusterUnreachable(t *testing.T) {
 		}
 	}
 }
+
+func TestWatchWindowIndependentOfConnection(t *testing.T) {
+	cmd := newWatchCmd()
+	if err := cmd.ParseFlags([]string{"--timeout", "30s"}); err != nil {
+		t.Fatal(err)
+	}
+	window, setup, err := watchTimeouts(cmd, Connection{Timeout: "5s"})
+	if err != nil || window != 30*time.Second || setup != 5*time.Second {
+		t.Fatal("connection timeout overrode the watch window")
+	}
+}

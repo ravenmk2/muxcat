@@ -112,7 +112,7 @@ readonly 连接的拦截点在**拨号前**（`resolveTarget` 之后）：`inser
 
 ### aggregate 护栏
 
-aggregate 是只读命令：pipeline 中任何 stage 的顶层 key 为 `$out` 或 `$merge` 时在拨号前拒绝，报 `READONLY_VIOLATION`（退出码 5），hint 说明写 stage 被拒绝。护栏是防误操作措施，不是安全边界。
+aggregate 是只读命令：先解析完整 pipeline。任何 stage 的任一顶层 key 为 `$out` 或 `$merge` 时在拨号前拒绝，报 `READONLY_VIOLATION`（退出码 5），hint 说明写 stage 被拒绝。护栏是防误操作措施，不是安全边界。
 
 ### URI 输入说明
 

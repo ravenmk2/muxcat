@@ -44,13 +44,13 @@ meta.truncated is true. Watch errors include events already collected.`,
 			if err != nil {
 				return err
 			}
-			timeout, err := queryTimeout(conn, mustWatchTimeout(cmd))
+			window, timeout, err := watchTimeouts(cmd, conn)
 			if err != nil {
 				return err
 			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
-			defer cancel()
-			client, err := openClient(ctx, cfg, conn, timeout)
+			setup, cancelSetup := context.WithTimeout(cmd.Context(), timeout)
+			client, err := openClient(setup, cfg, conn, timeout)
+			cancelSetup()
 			if err != nil {
 				return err
 			}
@@ -63,6 +63,8 @@ meta.truncated is true. Watch errors include events already collected.`,
 			if rev > 0 {
 				opts = append(opts, clientv3.WithRev(rev))
 			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), window)
+			defer cancel()
 			ch := client.Watch(ctx, args[0], opts...)
 			events := make([]map[string]any, 0)
 			var watchErr error
@@ -111,18 +113,15 @@ meta.truncated is true. Watch errors include events already collected.`,
 	c.Flags().Bool("prefix", false, "watch every key under the prefix")
 	c.Flags().Int64("rev", 0, "start watching at this revision (0 = current)")
 	c.Flags().Int("max-events", 10, "stop collecting after this many events")
-	c.Flags().Duration("timeout", 10*time.Second, "stop collecting after this duration (shadows the global --timeout)")
+	c.Flags().Duration("timeout", 10*time.Second, "collection window after connection setup (independent of connection timeout)")
 	return c
 }
 
-// mustWatchTimeout reads the watch-local --timeout flag (it shadows the
-// global one on this command).
-func mustWatchTimeout(cmd *cobra.Command) time.Duration {
-	d, _ := cmd.Flags().GetDuration("timeout")
-	if d <= 0 {
-		return 10 * time.Second
-	}
-	return d
+// The connection timeout bounds setup only. Watch collection starts afterwards.
+func watchTimeouts(cmd *cobra.Command, conn Connection) (window, setup time.Duration, err error) {
+	window, _ = cmd.Flags().GetDuration("timeout")
+	setup, err = queryTimeout(conn, window)
+	return
 }
 
 // watchEvent converts a clientv3 event to the envelope shape; DELETE

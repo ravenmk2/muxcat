@@ -222,6 +222,18 @@ func TestApply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	backup := target + ".old"
+	if err := os.WriteFile(backup, []byte("previous"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	invalid := *plan
+	invalid.checksum = "invalid"
+	if _, err := Apply(t.Context(), client, &invalid, Options{Target: target, Attempts: 1}, nil); err == nil {
+		t.Fatal("expected verification failure")
+	}
+	if b, err := os.ReadFile(backup); err != nil || string(b) != "previous" {
+		t.Fatal("failed upgrade changed previous backup")
+	}
 	res, err := Apply(t.Context(), client, plan, Options{Current: DevVersion, Attempts: 3, Target: target}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -230,9 +242,14 @@ func TestApply(t *testing.T) {
 		t.Fatalf("unexpected result: %+v", res)
 	}
 	if runtime.GOOS == "windows" {
+		if b, err := os.ReadFile(backup); err != nil || string(b) != "old-binary" {
+			t.Fatal("missing backup of replaced binary")
+		}
 		if res.Backup != target+".old" {
 			t.Fatalf("backup = %q, want %q", res.Backup, target+".old")
 		}
+	} else if b, err := os.ReadFile(backup); err != nil || string(b) != "previous" {
+		t.Fatal("Unix upgrade changed unrelated file")
 	} else if res.Backup != "" {
 		t.Fatalf("unix replace must not produce a backup, got %q", res.Backup)
 	}

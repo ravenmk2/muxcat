@@ -2,6 +2,7 @@ package mqtt
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -828,6 +829,59 @@ func TestConnTestAuthFailedNeverLeaksPassword(t *testing.T) {
 		}
 		if output.ExitCode(err) != output.ExitAuth {
 			t.Errorf("%s: exit code = %d, want %d", name, output.ExitCode(err), output.ExitAuth)
+		}
+	}
+}
+
+func TestSubscriptionDisconnect(t *testing.T) {
+	done := make(chan struct{})
+	close(done)
+	for _, n := range []int{0, 1, 2} {
+		received := make(chan Message, 2)
+		for range n {
+			received <- Message{Topic: "events"}
+		}
+		msgs, err := collectMessages(t.Context(), done, received, 2, time.Second)
+		if len(msgs) != n || n < 2 && (err == nil || output.ToError(err).Code != output.CodeConnectFailed) || n == 2 && err != nil {
+			t.Fatalf("unexpected disconnect result for %d delivered", n)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := collectMessages(ctx, nil, nil, 1, time.Second); err == nil {
+		t.Fatal("subscription ignored cancellation")
+	}
+}
+
+func TestBrokerDisconnectSignalsSubscriber(t *testing.T) {
+	addr := startBroker(t)
+	for _, version := range []int{ProtocolV3, ProtocolV5} {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		inst := Instance{URL: "mqtt://" + addr, ProtocolVersion: version}
+		conn := Connection{ClientID: "test-subscriber"}
+		first, err := dial(ctx, inst, conn, "", 3*time.Second)
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		if err := first.Subscribe(ctx, "events", 1, func(Message) {}); err != nil {
+			first.Close()
+			cancel()
+			t.Fatal(err)
+		}
+		// A second clean session with the same ID displaces the subscriber.
+		second, err := dial(ctx, inst, conn, "", 3*time.Second)
+		if err != nil {
+			first.Close()
+			cancel()
+			t.Fatal(err)
+		}
+		_, err = collectMessages(ctx, first.Done(), nil, 1, 4*time.Second)
+		second.Close()
+		first.Close()
+		cancel()
+		if err == nil || output.ToError(err).Code != output.CodeConnectFailed {
+			t.Fatalf("v%d: missing disconnect signal", version)
 		}
 	}
 }

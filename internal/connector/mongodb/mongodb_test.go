@@ -439,3 +439,14 @@ func TestConnectorMounted(t *testing.T) {
 		t.Fatalf("connector ls should list mongodb: %q", out)
 	}
 }
+
+func TestAggregateWriteRejectedBeforeDial(t *testing.T) {
+	setupEnv(t)
+	addConn(t, "local", "--port", "1", "--database", "test", "--timeout", "100ms")
+	for _, pipe := range []string{`[{"$out":"copy"}]`, `[{"$match":{},"$merge":"copy"}]`} {
+		_, err := runMuxcat(t, "mongodb", "aggregate", "orders", pipe)
+		if err == nil || output.ToError(err).Code != output.CodeReadonlyViolation {
+			t.Fatal("write stage reached connection setup")
+		}
+	}
+}

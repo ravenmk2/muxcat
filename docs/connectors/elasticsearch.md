@@ -76,6 +76,8 @@ Elasticsearch connector 通过 Elasticsearch REST API 接入，实现为纯 `net
 
 ### request
 
+`--json` 保留响应正文，对 `Set-Cookie`、授权头和 API key 等敏感响应头脱敏。响应正文可能包含敏感数据。`--file -` 要求 stdin 已重定向或接入管道。读取正文超时返回 `TIMEOUT`，超过 64 MiB 返回 `QUERY_ERROR`。
+
 | 命令 | 参数 / flag | 说明 |
 |---|---|---|
 | `es request <method> <path>` | `--file <path\|->`（`-` 读 stdin，stdin 为 TTY 时拒绝）、`--compat <7\|8>` | curl 语义透传：path 必须以 `/` 开头、原样拼到实例根地址；method 枚举 GET\|POST\|PUT\|PATCH\|DELETE\|HEAD\|OPTIONS。任何完成的 HTTP 交换（含 4xx/5xx）都返回 `{status, headers, body}` 作为 data，只有传输层失败才是错误。readonly 连接仅允许 GET/HEAD |

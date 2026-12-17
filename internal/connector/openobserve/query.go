@@ -124,7 +124,7 @@ func resolveSQL(cmd *cobra.Command, args []string) (string, error) {
 		return "", output.NewError(output.CodeMissingArgument,
 			"sql argument and --sql-file are mutually exclusive", "")
 	case file == "-":
-		if cli.RuntimeFrom(cmd.Context()).TTY {
+		if cli.StdinIsTerminal(cmd) {
 			return "", output.NewError(output.CodeMissingArgument,
 				"--sql-file - reads the SQL from stdin, but stdin is a terminal",
 				"pipe the SQL in, or pass a file path")

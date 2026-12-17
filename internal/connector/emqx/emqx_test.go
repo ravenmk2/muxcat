@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
@@ -878,5 +880,39 @@ func TestExplicitEmptyPayload(t *testing.T) {
 	runJSON(t, "emqx", "pub", "dev/topic", "--payload", "", "--retain")
 	if _, err := runMuxcat(t, "emqx", "pub", "dev/topic", "--payload", "", "--file", "-"); err == nil {
 		t.Fatal("accepted multiple payload sources")
+	}
+}
+
+func TestDashboardForbiddenAndFailedRefresh(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusUnauthorized} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			var logins, writes atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v5/login" {
+					if logins.Add(1) > 1 {
+						w.WriteHeader(500)
+						return
+					}
+					_, _ = io.WriteString(w, `{"token":"topsecret"}`)
+					return
+				}
+				writes.Add(1)
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, "topsecret")
+			}))
+			defer srv.Close()
+			cl := &client{baseURL: srv.URL, hc: srv.Client(), username: "guest", password: "s3cret"}
+			cl.read.Secrets = func() []string { return []string{cl.token} }
+			_, err := cl.send(t.Context(), http.MethodPost, "/api/v5/publish", nil, nil, false)
+			if err == nil || strings.Contains(err.Error(), "topsecret") || writes.Load() != 1 {
+				t.Fatal("unexpected write retry or exposed token")
+			}
+			if status == 403 && (logins.Load() != 1 || output.ToError(err).Code != output.CodeAuthFailed) {
+				t.Fatal("403 must not refresh")
+			}
+			if status == 401 && (logins.Load() != 2 || output.ToError(err).Code != output.CodeQueryError) {
+				t.Fatal("failed refresh must report login failure")
+			}
+		})
 	}
 }

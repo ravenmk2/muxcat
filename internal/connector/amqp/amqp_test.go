@@ -708,3 +708,12 @@ func TestIntegerArguments(t *testing.T) {
 		}
 	}
 }
+
+func TestBatchCredit(t *testing.T) {
+	for _, count := range []int{1, 257, 10000} {
+		opts := consumerOptions(count)
+		if int(opts.InitialCredits) != count {
+			t.Fatalf("expected credit for %d unsettled messages", count)
+		}
+	}
+}

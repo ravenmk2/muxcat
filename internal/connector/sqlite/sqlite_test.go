@@ -55,8 +55,7 @@ func queryOK(t *testing.T, sql string, extra ...string) string {
 func TestDSN(t *testing.T) {
 	d := dsn("app.db", false)
 	if !strings.HasPrefix(d, "file:app.db?") ||
-		!strings.Contains(d, "_pragma=busy_timeout(5000)") ||
-		!strings.Contains(d, "_pragma=foreign_keys(1)") {
+		!strings.Contains(d, driverOptions) {
 		t.Fatalf("unexpected dsn: %s", d)
 	}
 	if strings.Contains(d, "mode=ro") {
@@ -744,5 +743,14 @@ func TestPrecisionAndDuplicateColumnNames(t *testing.T) {
 	}
 	if got := queryOK(t, query, "--stream", "jsonl"); got != "[9223372036854775807,\"2025-01-02T03:04:05.123456789+05:30\"]\n" {
 		t.Fatalf("jsonl: %q", got)
+	}
+}
+
+func TestFileForeignKeys(t *testing.T) {
+	addConn(t, "local", setupEnv(t))
+	queryOK(t, "CREATE TABLE parent(id INTEGER PRIMARY KEY)")
+	queryOK(t, "CREATE TABLE child(id INTEGER REFERENCES parent(id))")
+	if _, err := runMuxcat(t, "sqlite", "query", "INSERT INTO child VALUES(1)"); err == nil || !strings.Contains(strings.ToLower(err.Error()), "foreign key") {
+		t.Fatalf("%s: expected a foreign key error, got %v", driverName, err)
 	}
 }

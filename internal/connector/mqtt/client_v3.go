@@ -12,11 +12,13 @@ import (
 // clientV3 is the MQTT 3.1.1 client (paho.mqtt.golang).
 type clientV3 struct {
 	c        mqttv3.Client
+	done     chan struct{}
 	password string
 	timeout  time.Duration
 }
 
 func dialV3(_ context.Context, inst Instance, conn Connection, password string, timeout time.Duration) (Client, error) {
+	done := make(chan struct{})
 	opts := mqttv3.NewClientOptions().
 		AddBroker(brokerURL(inst)).
 		SetClientID(clientID(conn)).
@@ -24,6 +26,7 @@ func dialV3(_ context.Context, inst Instance, conn Connection, password string, 
 		SetPassword(password).
 		SetCleanSession(true).
 		SetAutoReconnect(false).
+		SetConnectionLostHandler(func(mqttv3.Client, error) { close(done) }).
 		SetProtocolVersion(4). // MQTT 3.1.1 explicitly; no 3.1 fallback
 		SetConnectTimeout(timeout)
 	if tc := tlsConfig(inst, conn); tc != nil {
@@ -34,7 +37,7 @@ func dialV3(_ context.Context, inst Instance, conn Connection, password string, 
 	if err := waitToken(token, timeout); err != nil {
 		return nil, classifyDialV3(err, password)
 	}
-	return &clientV3{c: c, password: password, timeout: timeout}, nil
+	return &clientV3{c: c, done: done, password: password, timeout: timeout}, nil
 }
 
 // waitToken waits for a paho token up to the command timeout and returns
@@ -46,6 +49,8 @@ func waitToken(token mqttv3.Token, timeout time.Duration) error {
 	}
 	return token.Error()
 }
+
+func (c *clientV3) Done() <-chan struct{} { return c.done }
 
 func (c *clientV3) Close() {
 	c.c.Disconnect(250)

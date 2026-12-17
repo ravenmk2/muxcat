@@ -132,7 +132,7 @@ existing topology; it does not delete objects absent from the file.`,
 func definitionsImportBody(cmd *cobra.Command) ([]byte, error) {
 	file := cli.FlagString(cmd, "file")
 	if file == "" || file == "-" {
-		if cli.RuntimeFrom(cmd.Context()).TTY {
+		if cli.StdinIsTerminal(cmd) {
 			return nil, output.NewError(output.CodeMissingArgument,
 				"definitions import reads the document from stdin, but stdin is a terminal",
 				"pipe the document in, or pass --file <path>")

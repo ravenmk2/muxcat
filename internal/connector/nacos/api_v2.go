@@ -66,7 +66,7 @@ func (a apiV2) configGet(ctx context.Context, dataID, group, namespace string) (
 	if err != nil {
 		return "", "", err
 	}
-	v, err := decodeData(r.body)
+	v, err := a.c.decodeData(r.body)
 	if err != nil {
 		return "", "", err
 	}
@@ -79,8 +79,8 @@ func (a apiV2) configGet(ctx context.Context, dataID, group, namespace string) (
 
 // writeOK interprets a publish/delete response: the v2 envelope
 // ({code:0,...,data:true}), or the v1 bare "true"/"false".
-func writeOK(body []byte) error {
-	v, err := decodeData(body)
+func (c *client) writeOK(body []byte) error {
+	v, err := c.decodeData(body)
 	if err != nil {
 		return err
 	}
@@ -95,7 +95,7 @@ func writeOK(body []byte) error {
 		}
 	}
 	return output.NewError(output.CodeQueryError,
-		"write rejected by server: "+truncate(string(body), 512), "")
+		"write rejected by server", "")
 }
 
 func (a apiV2) configPublish(ctx context.Context, dataID, group, namespace, content, contentType string) error {
@@ -116,12 +116,12 @@ func (a apiV2) configPublish(ctx context.Context, dataID, group, namespace, cont
 		if err1 != nil {
 			return err1
 		}
-		return writeOK(r1.body)
+		return a.c.writeOK(r1.body)
 	}
 	if err != nil {
 		return err
 	}
-	return writeOK(r.body)
+	return a.c.writeOK(r.body)
 }
 
 func (a apiV2) configDelete(ctx context.Context, dataID, group, namespace string) error {
@@ -139,12 +139,12 @@ func (a apiV2) configDelete(ctx context.Context, dataID, group, namespace string
 		if err1 != nil {
 			return err1
 		}
-		return writeOK(r1.body)
+		return a.c.writeOK(r1.body)
 	}
 	if err != nil {
 		return err
 	}
-	return writeOK(r.body)
+	return a.c.writeOK(r.body)
 }
 
 func (a apiV2) configList(ctx context.Context, dataID, group, namespace string, pageNo, pageSize int) (*listPage, error) {
@@ -164,7 +164,7 @@ func (a apiV2) configList(ctx context.Context, dataID, group, namespace string, 
 	if err != nil {
 		return nil, err
 	}
-	v, err := decodeData(r.body)
+	v, err := a.c.decodeData(r.body)
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +190,7 @@ func (a apiV2) configType(ctx context.Context, dataID, group, namespace string) 
 	if err != nil {
 		return ""
 	}
-	v, err := decodeData(r.body)
+	v, err := a.c.decodeData(r.body)
 	if err != nil {
 		return ""
 	}
@@ -229,7 +229,7 @@ func (a apiV2) serviceList(ctx context.Context, namespace, group string, pageNo,
 	if err != nil {
 		return nil, err
 	}
-	v, err := decodeData(r.body)
+	v, err := a.c.decodeData(r.body)
 	if err != nil {
 		return nil, err
 	}
@@ -250,7 +250,7 @@ func (a apiV2) serviceDetail(ctx context.Context, service, group, namespace stri
 	if err != nil {
 		return nil, err
 	}
-	return decodeData(r.body)
+	return a.c.decodeData(r.body)
 }
 
 func (a apiV2) instanceList(ctx context.Context, service, group, namespace string) ([]instanceInfo, error) {
@@ -262,7 +262,7 @@ func (a apiV2) instanceList(ctx context.Context, service, group, namespace strin
 	if err != nil {
 		return nil, err
 	}
-	v, err := decodeData(r.body)
+	v, err := a.c.decodeData(r.body)
 	if err != nil {
 		return nil, err
 	}
@@ -279,7 +279,7 @@ func (a apiV2) namespaceList(ctx context.Context) ([]namespaceInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	v, err := decodeData(r.body)
+	v, err := a.c.decodeData(r.body)
 	if err != nil {
 		return nil, err
 	}
@@ -299,7 +299,7 @@ func (a apiV2) namespaceCreate(ctx context.Context, id, name, desc string) error
 	if err != nil {
 		return err
 	}
-	return writeOK(r.body)
+	return a.c.writeOK(r.body)
 }
 
 // namespaceUpdate edits a namespace's show name/description. The 2.x
@@ -313,7 +313,7 @@ func (a apiV2) namespaceUpdate(ctx context.Context, id, name, desc string) error
 	if err != nil {
 		return err
 	}
-	return writeOK(r.body)
+	return a.c.writeOK(r.body)
 }
 
 func parseNamespaces(v any) ([]namespaceInfo, error) {

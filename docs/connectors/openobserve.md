@@ -118,6 +118,8 @@ o2 ingest logs <stream> [--file <path|->] [--format json|multi]
 
 ### request
 
+`--json` 保留响应正文，对 `Set-Cookie`、授权头和 API key 等敏感响应头脱敏。响应正文可能包含敏感数据。`--file -` 要求 stdin 已重定向或接入管道。读取正文超时返回 `TIMEOUT`，超过 64 MiB 返回 `QUERY_ERROR`。
+
 ```
 o2 request <method> <path> [--file <path|->]
 ```

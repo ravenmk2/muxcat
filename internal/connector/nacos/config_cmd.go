@@ -278,7 +278,7 @@ func resolveContent(cmd *cobra.Command) (string, error) {
 	case cmd.Flags().Changed("content"):
 		return content, nil
 	case file == "-":
-		if cli.RuntimeFrom(cmd.Context()).TTY {
+		if cli.StdinIsTerminal(cmd) {
 			return "", output.NewError(output.CodeMissingArgument,
 				"--file - reads the config content from stdin, but stdin is a terminal",
 				"pipe the content in, or pass a file path")

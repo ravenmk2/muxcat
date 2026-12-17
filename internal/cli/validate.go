@@ -21,7 +21,7 @@ func newConfigValidateCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "validate [file...]",
 		Short: "Validate config files against the embedded JSON Schemas",
-		Long:  "Check known files or selected paths. Stored credentials require enc:v1: format. Use muxcat doctor to verify decryption.",
+		Long:  "Validate selected files or all known configuration files. The default timeout must be a positive Go duration such as 5s or 1m. Stored credentials require enc:v1: format. Use muxcat doctor to verify decryption.",
 		Example: `  muxcat config validate                 # all config files in the config dir
   muxcat config validate redis.json      # specific files, matched by base name`,
 		RunE: func(cmd *cobra.Command, args []string) error {

@@ -32,6 +32,34 @@ func BasicCredential(user, password string) string {
 	return base64.StdEncoding.EncodeToString([]byte(user + ":" + password))
 }
 
+// RedactError only changes diagnostics. Keep response data and partial results intact.
+func (c ReadConfig) RedactError(err error) error {
+	if err == nil {
+		return nil
+	}
+	e := *output.ToError(err)
+	e.Message = c.redact(e.Message)
+	e.Hint = c.redact(e.Hint)
+	return &e
+}
+
+func (c ReadConfig) redact(s string) string {
+	if c.Secrets != nil && s != "" {
+		for _, sec := range c.Secrets() {
+			if sec != "" {
+				s = strings.ReplaceAll(s, sec, "***")
+			}
+		}
+	}
+	return s
+}
+
+// DiagnosticBody masks credentials before a status classifier truncates text.
+// Never use it to transform a raw response or query result.
+func (c ReadConfig) DiagnosticBody(body []byte) []byte {
+	return []byte(c.redact(string(body)))
+}
+
 type disconnect struct {
 	structured *output.Error
 	reason     string
@@ -99,27 +127,14 @@ func Read[T any](ctx context.Context, config ReadConfig, timeout time.Duration, 
 	if r != nil {
 		details += ids(r)
 	}
-	var secrets []string
-	if config.Secrets != nil {
-		secrets = config.Secrets()
-	}
-	redact := func(s string) string {
-		for _, sec := range secrets {
-			if sec != "" {
-				s = strings.ReplaceAll(s, sec, "***")
-			}
-		}
-		return s
-	}
 	if err != nil {
 		e := *output.ToError(err)
 		e.Meta = m
-		e.Message = redact(e.Message + " (" + details + ")")
-		e.Hint = redact(e.Hint)
-		return r, &e
+		e.Message += " (" + details + ")"
+		return r, config.RedactError(&e)
 	}
 	if config.Stderr != nil {
-		_, _ = fmt.Fprintln(config.Stderr, redact("Read succeeded after retry ("+details+")"))
+		_, _ = fmt.Fprintln(config.Stderr, config.redact("Read succeeded after retry ("+details+")"))
 	}
 	return r, nil
 }

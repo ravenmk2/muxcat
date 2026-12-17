@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
@@ -72,6 +73,14 @@ func Validate(configFile string, data []byte) error {
 // validated concurrently and only embedded names enter the cache.
 var compiler = sync.OnceValues(func() (*jsonschema.Compiler, error) {
 	c := jsonschema.NewCompiler()
+	c.AssertFormat()
+	c.RegisterFormat(&jsonschema.Format{Name: "positive-go-duration", Validate: func(value any) error {
+		text, _ := value.(string)
+		if d, err := time.ParseDuration(text); err != nil || d <= 0 {
+			return errors.New("expected a positive duration")
+		}
+		return nil
+	}})
 	entries, err := FS.ReadDir(".")
 	if err != nil {
 		return nil, err

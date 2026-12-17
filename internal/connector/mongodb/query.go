@@ -179,10 +179,12 @@ func parsePipeline(s string) (bson.A, error) {
 			return nil, output.NewError(output.CodeConfigInvalid,
 				"invalid pipeline JSON: every stage must be a document", "")
 		}
-		if len(doc) > 0 && (doc[0].Key == "$out" || doc[0].Key == "$merge") {
-			return nil, output.NewError(output.CodeReadonlyViolation,
-				"aggregate is read-only: the "+doc[0].Key+" stage writes to a collection",
-				"write stages ($out/$merge) are rejected; remove "+doc[0].Key+" from the pipeline")
+		for _, field := range doc {
+			if field.Key == "$out" || field.Key == "$merge" {
+				return nil, output.NewError(output.CodeReadonlyViolation,
+					"aggregate is read-only: the "+field.Key+" stage writes to a collection",
+					"write stages ($out/$merge) are rejected; remove "+field.Key+" from the pipeline")
+			}
 		}
 	}
 	return p, nil
@@ -322,7 +324,7 @@ func newAggregateCmd() *cobra.Command {
 an Extended JSON array of stage documents given as the positional
 argument, via --file <path>, --file - (stdin), or a piped stdin; it is
 required. aggregate is read-only: $out/$merge write stages are rejected
-(READONLY_VIOLATION). Documents are capped by --limit (meta.truncated
+before connecting (READONLY_VIOLATION). Documents are capped by --limit (meta.truncated
 reports an early stop). Text output includes all top-level fields.
 A final $project retains explicit table columns even when missing.`,
 		Args: cobra.RangeArgs(1, 2),
@@ -339,6 +341,10 @@ A final $project retains explicit table columns even when missing.`,
 			if err != nil {
 				return err
 			}
+			pipeline, err := parsePipeline(pipeText)
+			if err != nil {
+				return err
+			}
 			timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
 			if err != nil {
 				return err
@@ -351,10 +357,6 @@ A final $project retains explicit table columns even when missing.`,
 			}
 			defer func() { _ = client.Disconnect(context.Background()) }()
 			coll, err := collectionOf(client, cmd, conn, args[0])
-			if err != nil {
-				return err
-			}
-			pipeline, err := parsePipeline(pipeText)
 			if err != nil {
 				return err
 			}

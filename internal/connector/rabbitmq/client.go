@@ -54,8 +54,8 @@ Quickstart:
   3. muxcat rabbitmq queue ls
 
 A connection carries credentials (username + password, encrypted at
-rest, never echoed) and policies: readonly allows GET/HEAD requests
-only. The command name is rabbitmq (alias rmq). The baseline is
+rest, never echoed) and policies: readonly restricts request to GET/HEAD.
+queue get with requeue is also allowed on readonly connections. The command name is rabbitmq (alias rmq). The baseline is
 RabbitMQ 3.8 through 4.x: responses are parsed leniently, and
 version-specific endpoints (streams 3.9+, some health checks 4.x) are
 requested directly — a 404 there maps to UNSUPPORTED_OPERATION with
@@ -195,7 +195,8 @@ func (c *client) do(ctx context.Context, method, path string, body []byte) (*res
 			return c.doOnce(ctx, method, path, body)
 		}, responseIDs)
 	}
-	return c.doOnce(ctx, method, path, body)
+	r, err := c.doOnce(ctx, method, path, body)
+	return r, c.read.RedactError(err)
 }
 
 func responseIDs(r *response) string { return httpclient.IDs(r.headers, "", "") }
@@ -206,7 +207,7 @@ func (c *client) doOnce(ctx context.Context, method, path string, body []byte) (
 		return r, err
 	}
 	if r.status < 200 || r.status >= 300 {
-		return r, classifyStatus(r.status, r.body, path)
+		return r, classifyStatus(r.status, c.read.DiagnosticBody(r.body), path)
 	}
 	return r, nil
 }
@@ -217,13 +218,17 @@ func (c *client) doOnce(ctx context.Context, method, path string, body []byte) (
 // defaults Content-Type to application/json unless contentType says
 // otherwise ("" keeps the default).
 func (c *client) exchange(ctx context.Context, method, path string, body []byte, contentType string) (*response, error) {
+	return c.roundTrip(ctx, method, path, body, contentType, false)
+}
+
+func (c *client) roundTrip(ctx context.Context, method, path string, body []byte, contentType string, createOnly bool) (*response, error) {
 	var rdr io.Reader
 	if body != nil {
 		rdr = bytes.NewReader(body)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, rdr)
 	if err != nil {
-		return nil, output.NewError(output.CodeConfigInvalid, "invalid request path: "+path, "")
+		return nil, output.NewError(output.CodeConfigInvalid, "invalid request path", "")
 	}
 	if c.username != "" || c.password != "" {
 		req.SetBasicAuth(c.username, c.password)
@@ -233,6 +238,9 @@ func (c *client) exchange(ctx context.Context, method, path string, body []byte,
 			contentType = "application/json"
 		}
 		req.Header.Set("Content-Type", contentType)
+	}
+	if createOnly {
+		req.Header.Set("If-None-Match", "*")
 	}
 	resp, err := c.hc.Do(req)
 	if err != nil {

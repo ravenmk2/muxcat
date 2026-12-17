@@ -35,7 +35,7 @@ muxcat upgrade --attempts 5     # HEAD、API、每个资产各自最多尝试 5 
 5. **解压**：按扩展名选择 tar.gz / zip，取出 `muxcat` / `muxcat.exe`，置 0755。
 6. **自替换**：`os.Executable()` + `EvalSymlinks` 定位真实路径；先在目标目录探测可写性，不可写报 `UPGRADE_FAILED` + hint（换 `~/.local/bin` 或提权）。
    - **Unix**：目标目录写临时文件 → `chmod 0755` → `rename` 原子覆盖（无备份）。
-   - **Windows**：运行中的 exe 不能覆盖但能 rename——当前 exe 改名 `<target>.old` → 写入新文件；失败时尽力还原。`.old` **保留为备份**并在结果中展示路径，下次 upgrade 启动时清理旧备份。
+   - **Windows**：运行中的 exe 不能覆盖但能 rename——当前 exe 改名 `<target>.old` → 写入新文件；失败时尽力还原。`.old` **保留为备份**并在结果中展示路径，下次升级通过校验并解压成功后，才在 Windows 替换阶段轮换旧备份。下载、校验或解压失败不会删除已有备份。Unix 不操作同名 `.old` 文件。
 7. **输出**：成功走 envelope/RenderResult，data 为 `{from, to, asset, installed_to, backup}`（Unix 无备份时 `backup` 为空）；`--check` 输出 `{current, latest, update_available}`。
 
 ## TTY 彩色输出

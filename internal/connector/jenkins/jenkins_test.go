@@ -1320,3 +1320,56 @@ func TestJenkinsSparseLists(t *testing.T) {
 		t.Fatalf("nodes: %q, %v", out, err)
 	}
 }
+
+func TestInvalidWaitTimeoutDoesNotTriggerBuild(t *testing.T) {
+	setupEnv(t)
+	s := newJkServer(t)
+	s.addConn(t, "local")
+	_, err := runMuxcat(t, "jk", "job", "build", "pipe", "--wait", "--wait-timeout", "0s")
+	if err == nil || output.ToError(err).Code != output.CodeConfigInvalid || s.postCount("/job/pipe/buildWithParameters") != 0 {
+		t.Fatal("invalid wait must be rejected before triggering")
+	}
+}
+
+func TestWriteErrorRedactsCredentialsAndPreservesRawBody(t *testing.T) {
+	setupEnv(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" {
+			if r.URL.Path == "/job/test/api/json" {
+				_, _ = w.Write([]byte("{}"))
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.URL.Path == "/job/test/buildWithParameters" {
+			http.Error(w, "transformed build password", 400)
+			return
+		}
+		_, token, _ := r.BasicAuth()
+		w.Header().Set("Set-Cookie", "topsecret")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		if r.URL.Path == "/test" {
+			_ = json.NewEncoder(w).Encode(map[string]string{"token": "business value"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"token": token, "auth": r.Header.Get("Authorization")})
+	}))
+	defer srv.Close()
+	if _, err := runMuxcat(t, "jk", "conn", "add", "local", "--url", srv.URL, "--username", "guest", "--token", "s3cret", "--skip-test"); err != nil {
+		t.Fatal("cannot set up test connection")
+	}
+	_, err := runMuxcat(t, "jk", "job", "disable", "test")
+	if err == nil || strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), "Basic ***") {
+		t.Fatal("unmasked write failure")
+	}
+	_, err = runMuxcat(t, "jk", "job", "build", "test", "--param", "PASSWORD=topsecret")
+	if err == nil || strings.Contains(err.Error(), "transformed") || !strings.Contains(err.Error(), "build request rejected") {
+		t.Fatal("included server body for sensitive build parameters")
+	}
+	data := runJSON(t, "jk", "request", "POST", "/test")["data"].(map[string]any)
+	if data["headers"].(map[string]any)["Set-Cookie"] != "***" || data["body"].(map[string]any)["token"] != "business value" {
+		t.Fatal("changed raw response contract")
+	}
+}

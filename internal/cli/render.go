@@ -71,6 +71,9 @@ func resolveMode(cmd *cobra.Command, d defaults) (output.Mode, error) {
 		flags = cmd.Root().PersistentFlags()
 	}
 	format, _ := flags.GetString("output")
+	if flags.Changed("output") {
+		d.output = ""
+	}
 	jsonOut, _ := flags.GetBool("json")
 	return output.ResolveMode(format, jsonOut, d.output, RuntimeFrom(cmd.Context()).TTY)
 }
@@ -90,7 +93,7 @@ func FlagTimeout(cmd *cobra.Command) time.Duration {
 		}
 	}
 	if s := commandDefaults(cmd).timeout; s != "" {
-		if d, err := time.ParseDuration(s); err == nil {
+		if d, err := time.ParseDuration(s); err == nil && d > 0 {
 			return d
 		}
 	}

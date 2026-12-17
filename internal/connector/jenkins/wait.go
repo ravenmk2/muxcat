@@ -52,7 +52,7 @@ func parseParams(params []string) (url.Values, error) {
 		k, val, ok := strings.Cut(p, "=")
 		if !ok || k == "" {
 			return nil, output.NewError(output.CodeConfigInvalid,
-				"invalid --param value: "+p, "expected k=v, e.g. --param ENV=uat")
+				"invalid --param value", "expected k=v, e.g. --param ENV=uat")
 		}
 		v.Add(k, val)
 	}
@@ -105,7 +105,7 @@ func waitQueue(ctx context.Context, cl *client, path, id string) (int64, error) 
 				if why := str(m["why"]); why != "" {
 					msg += ": " + why
 				}
-				return 0, output.NewError(output.CodeQueryError, msg, "")
+				return 0, cl.read.RedactError(output.NewError(output.CodeQueryError, msg, ""))
 			}
 			if ex, ok := m["executable"].(map[string]any); ok {
 				if n, ok := jsonutil.Int64(ex["number"]); ok && n > 0 {

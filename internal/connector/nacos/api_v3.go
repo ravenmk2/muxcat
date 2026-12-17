@@ -28,7 +28,7 @@ func (a apiV3) configGet(ctx context.Context, dataID, group, namespace string) (
 	if err != nil {
 		return "", "", err
 	}
-	v, err := decodeData(r.body)
+	v, err := a.c.decodeData(r.body)
 	if err != nil {
 		// A missing config is HTTP 200 with envelope code 20004 — map it
 		// to the same not-found shape as the 2.x 404.
@@ -77,7 +77,7 @@ func (a apiV3) configPublish(ctx context.Context, dataID, group, namespace, cont
 	if err != nil {
 		return err
 	}
-	return writeOK(r.body)
+	return a.c.writeOK(r.body)
 }
 
 func (a apiV3) configDelete(ctx context.Context, dataID, group, namespace string) error {
@@ -89,7 +89,7 @@ func (a apiV3) configDelete(ctx context.Context, dataID, group, namespace string
 	if err != nil {
 		return err
 	}
-	return writeOK(r.body)
+	return a.c.writeOK(r.body)
 }
 
 func (a apiV3) configList(ctx context.Context, dataID, group, namespace string, pageNo, pageSize int) (*listPage, error) {
@@ -104,7 +104,7 @@ func (a apiV3) configList(ctx context.Context, dataID, group, namespace string, 
 	if err != nil {
 		return nil, err
 	}
-	v, err := decodeData(r.body)
+	v, err := a.c.decodeData(r.body)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +129,7 @@ func (a apiV3) serviceList(ctx context.Context, namespace, group string, pageNo,
 	if err != nil {
 		return nil, err
 	}
-	v, err := decodeData(r.body)
+	v, err := a.c.decodeData(r.body)
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +150,7 @@ func (a apiV3) serviceDetail(ctx context.Context, service, group, namespace stri
 	if err != nil {
 		return nil, err
 	}
-	return decodeData(r.body)
+	return a.c.decodeData(r.body)
 }
 
 func (a apiV3) instanceList(ctx context.Context, service, group, namespace string) ([]instanceInfo, error) {
@@ -163,7 +163,7 @@ func (a apiV3) instanceList(ctx context.Context, service, group, namespace strin
 	if err != nil {
 		return nil, err
 	}
-	v, err := decodeData(r.body)
+	v, err := a.c.decodeData(r.body)
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +184,7 @@ func (a apiV3) namespaceList(ctx context.Context) ([]namespaceInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	v, err := decodeData(r.body)
+	v, err := a.c.decodeData(r.body)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +202,7 @@ func (a apiV3) namespaceCreate(ctx context.Context, id, name, desc string) error
 	if err != nil {
 		return err
 	}
-	return writeOK(r.body)
+	return a.c.writeOK(r.body)
 }
 
 // namespaceUpdate edits a namespace's show name/description.
@@ -215,5 +215,5 @@ func (a apiV3) namespaceUpdate(ctx context.Context, id, name, desc string) error
 	if err != nil {
 		return err
 	}
-	return writeOK(r.body)
+	return a.c.writeOK(r.body)
 }

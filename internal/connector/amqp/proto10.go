@@ -424,8 +424,14 @@ func deliveryFrom10(dc rabbitmqamqp.IDeliveryContext) (DeliveryContext, error) {
 	return &delivery10{dc: dc, n: msg}, nil
 }
 
-func (s *session10) newConsumer(ctx context.Context, queue string) (*rabbitmqamqp.Consumer, error) {
-	c, err := s.conn.NewConsumer(ctx, queue, nil)
+func consumerOptions(count int) *rabbitmqamqp.ConsumerOptions {
+	// The batch remains unsettled until output is ready, so the link
+	// must be able to receive the entire batch without replenishment.
+	return &rabbitmqamqp.ConsumerOptions{InitialCredits: int32(count)}
+}
+
+func (s *session10) newConsumer(ctx context.Context, queue string, count int) (*rabbitmqamqp.Consumer, error) {
+	c, err := s.conn.NewConsumer(ctx, queue, consumerOptions(count))
 	if err != nil {
 		return nil, classify10(err, s.password)
 	}
@@ -438,7 +444,7 @@ func (s *session10) newConsumer(ctx context.Context, queue string) (*rabbitmqamq
 const getWait = 5 * time.Second
 
 func (s *session10) Get(ctx context.Context, queue string) (DeliveryContext, error) {
-	consumer, err := s.newConsumer(ctx, queue)
+	consumer, err := s.newConsumer(ctx, queue, 1)
 	if err != nil {
 		return nil, err
 	}
@@ -482,8 +488,8 @@ func (r *receiver10) Close() error {
 	return r.consumer.Close(ctx)
 }
 
-func (s *session10) NewReceiver(ctx context.Context, queue string) (Receiver, error) {
-	consumer, err := s.newConsumer(ctx, queue)
+func (s *session10) NewReceiver(ctx context.Context, queue string, count int) (Receiver, error) {
+	consumer, err := s.newConsumer(ctx, queue, count)
 	if err != nil {
 		return nil, err
 	}

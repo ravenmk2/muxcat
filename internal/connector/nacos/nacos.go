@@ -223,7 +223,8 @@ func (c *client) send(ctx context.Context, method, path string, params url.Value
 			return c.sendOnce(ctx, method, path, params, body, headers)
 		}, responseIDs)
 	}
-	return c.sendOnce(ctx, method, path, params, body, headers)
+	r, err := c.sendOnce(ctx, method, path, params, body, headers)
+	return r, c.read.RedactError(err)
 }
 
 func responseIDs(r *response) string { return httpclient.IDs(r.headers, "", "") }
@@ -238,15 +239,16 @@ func (c *client) sendOnce(ctx context.Context, method, path string, params url.V
 	}
 	if (r.status == http.StatusUnauthorized || r.status == http.StatusForbidden) && c.hasCreds() {
 		c.token = ""
-		if lerr := c.login(ctx); lerr == nil {
-			r, err = c.request(ctx, method, path, params, body, headers)
-			if err != nil {
-				return r, err
-			}
+		if err := c.login(ctx); err != nil {
+			return nil, err
+		}
+		r, err = c.request(ctx, method, path, params, body, headers)
+		if err != nil {
+			return r, err
 		}
 	}
 	if r.status < 200 || r.status >= 300 {
-		return r, classifyStatus(r.status, r.body)
+		return r, classifyStatus(r.status, c.read.DiagnosticBody(r.body))
 	}
 	return r, nil
 }
@@ -276,7 +278,7 @@ func (c *client) request(ctx context.Context, method, path string, params url.Va
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u, rdr)
 	if err != nil {
-		return nil, output.NewError(output.CodeConfigInvalid, "invalid request: "+err.Error(), "")
+		return nil, output.NewError(output.CodeConfigInvalid, "invalid request", "")
 	}
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
@@ -367,6 +369,11 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return s[:n] + "..."
+}
+
+func (c *client) decodeData(body []byte) (any, error) {
+	v, err := decodeData(body)
+	return v, c.read.RedactError(err)
 }
 
 // decodeData parses a Nacos response body. Bodies in envelope form

@@ -150,7 +150,8 @@ func (c *client) do(ctx context.Context, method, path string, body []byte) (*res
 	if method == http.MethodGet || method == http.MethodHead {
 		return c.readRequest(ctx, method, path, body, "")
 	}
-	return c.doOnce(ctx, method, path, body)
+	r, err := c.doOnce(ctx, method, path, body)
+	return r, c.read.RedactError(err)
 }
 
 func (c *client) doOnce(ctx context.Context, method, path string, body []byte) (*response, error) {
@@ -159,7 +160,7 @@ func (c *client) doOnce(ctx context.Context, method, path string, body []byte) (
 		return r, err
 	}
 	if r.status < 200 || r.status >= 300 {
-		return r, classifyStatus(r.status, r.body)
+		return r, classifyStatus(r.status, c.read.DiagnosticBody(r.body))
 	}
 	return r, nil
 }
@@ -175,7 +176,7 @@ func (c *client) exchange(ctx context.Context, method, path string, body []byte)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, rdr)
 	if err != nil {
-		return nil, output.NewError(output.CodeConfigInvalid, "invalid request path: "+path, "")
+		return nil, output.NewError(output.CodeConfigInvalid, "invalid request path", "")
 	}
 	if c.username != "" || c.password != "" {
 		req.SetBasicAuth(c.username, c.password)

@@ -8,9 +8,11 @@ import (
 	"time"
 
 	"charm.land/huh/v2"
+	"github.com/gofrs/flock"
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
+	"github.com/ravenmk2/muxcat/internal/config"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
@@ -156,16 +158,9 @@ func resolveUserPassword(cmd *cobra.Command, required bool) (string, error) {
 	return password, nil
 }
 
-// putUser sends the create/update body for a user. The plaintext password
-// never appears in any output. An empty password omits the field — for an
-// existing user the server then takes its clear_password branch and
-// silently clears the password, so callers must guarantee this never
-// happens: user add refuses existing users up front, user passwd always
-// sends a non-empty password (only a genuinely new, intentionally
-// login-less user is created without one). tags is always sent (possibly
-// empty): RabbitMQ rejects a PUT without the tags field
-// (tags_not_present) — this predates 4.x, present in 3.13 and earlier.
-func putUser(cmd *cobra.Command, cl *client, user, password, tags string) error {
+// putUser never forwards a server error body: it may echo a submitted
+// password, including transformed values that literal redaction would miss.
+func putUser(cmd *cobra.Command, cl *client, user, password, tags string, createOnly bool) error {
 	m := map[string]any{"tags": tags}
 	if password != "" {
 		m["password"] = password
@@ -174,22 +169,35 @@ func putUser(cmd *cobra.Command, cl *client, user, password, tags string) error 
 	if err != nil {
 		return err
 	}
-	_, err = cl.do(cmd.Context(), "PUT", "/api/users/"+esc(user), body)
-	return err
+	resp, err := cl.roundTrip(cmd.Context(), http.MethodPut, "/api/users/"+esc(user), body, "", createOnly)
+	if err != nil {
+		return cl.read.RedactError(err)
+	}
+	if resp.status >= 200 && resp.status < 300 {
+		return nil
+	}
+	if createOnly && (resp.status == http.StatusPreconditionFailed || resp.status == http.StatusConflict) {
+		return output.NewError(output.CodeConfigInvalid, "user already exists or creation conflicted", "check the user before retrying")
+	}
+	code := output.CodeQueryError
+	if resp.status == http.StatusUnauthorized || resp.status == http.StatusForbidden {
+		code = output.CodeAuthFailed
+	}
+	return output.NewError(code, fmt.Sprintf("user write failed (HTTP %d)", resp.status), "check account permissions, user tags and password policy")
 }
 
 // userExists probes GET /api/users/<name>: 404 means the name is free.
 func userExists(cmd *cobra.Command, cl *client, user string) (bool, error) {
 	path := "/api/users/" + esc(user)
-	resp, err := cl.exchange(cmd.Context(), "GET", path, nil, "")
+	resp, err := cl.exchange(cmd.Context(), http.MethodGet, path, nil, "")
 	if err != nil {
-		return false, err
+		return false, cl.read.RedactError(err)
 	}
 	if resp.status == http.StatusNotFound {
 		return false, nil
 	}
 	if resp.status < 200 || resp.status >= 300 {
-		return false, classifyStatus(resp.status, resp.body, path)
+		return false, cl.read.RedactError(classifyStatus(resp.status, cl.read.DiagnosticBody(resp.body), path))
 	}
 	return true, nil
 }
@@ -208,14 +216,41 @@ func currentUserTags(cmd *cobra.Command, cl *client, user string) (string, error
 	return userTags(obj(raw)["tags"]), nil
 }
 
+// Serialize the check and conditional PUT across local muxcat processes.
+// Other clients still depend on the server enforcing If-None-Match.
+func createUser(cmd *cobra.Command, cl *client, user, password, tags string) error {
+	path, err := config.Path(".rabbitmq-user-add.lock")
+	if err != nil {
+		return err
+	}
+	lock := flock.New(path)
+	ok, err := lock.TryLock()
+	if err != nil {
+		return output.NewError(output.CodeConfigInvalid, "cannot lock RabbitMQ user creation", "check write permissions on the muxcat configuration directory")
+	}
+	if !ok {
+		return output.NewError(output.CodeQueryError, "another RabbitMQ user creation is in progress", "retry after it finishes")
+	}
+	defer func() { _ = lock.Unlock() }()
+	exists, err := userExists(cmd, cl, user)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return output.NewError(output.CodeConfigInvalid, "user already exists: "+user, "change its password with user passwd, or remove it first with user delete")
+	}
+	return putUser(cmd, cl, user, password, tags, true)
+}
+
 func newUserAddCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "add <name>",
 		Short: "Create a user (PUT /api/users/<name>)",
-		Long: `Create a user. add is create-only: if the user already exists
-the command fails instead of updating, because a PUT without a
-password would silently clear the existing one. Use user passwd to
-change a password, user delete to remove the user first.`,
+		Long: `Create a user. After prompting, check that the name is free and send
+a conditional PUT. Concurrent adds sharing one config directory are
+serialized. Avoid concurrent changes on servers that ignore
+If-None-Match: a PUT without a password can clear an existing one.
+Use user passwd to change an existing password.`,
 		Args: cli.ExactArgs(1, "<name>", "name"),
 		Example: `  muxcat rabbitmq user add alice --tags administrator
   muxcat rabbitmq user add bob --password s3cr3t --tags management
@@ -229,23 +264,12 @@ change a password, user delete to remove the user first.`,
 			if err := requireWritable(conn, "user add"); err != nil {
 				return err
 			}
-			// Refuse to upsert: a PUT without a password clears the
-			// existing password server-side (clear_password branch).
-			exists, err := userExists(cmd, cl, args[0])
-			if err != nil {
-				return err
-			}
-			if exists {
-				return output.NewError(output.CodeConfigInvalid,
-					"user already exists: "+args[0],
-					"change its password with user passwd, or remove it first with user delete")
-			}
 			password, err := resolveUserPassword(cmd, false)
 			if err != nil {
 				return err
 			}
 			tags := strings.Join(splitTags(cli.FlagString(cmd, "tags")), ",")
-			if err := putUser(cmd, cl, args[0], password, tags); err != nil {
+			if err := createUser(cmd, cl, args[0], password, tags); err != nil {
 				return err
 			}
 			message := "added user " + args[0]
@@ -289,7 +313,7 @@ func newUserPasswdCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := putUser(cmd, cl, args[0], password, tags); err != nil {
+			if err := putUser(cmd, cl, args[0], password, tags, false); err != nil {
 				return err
 			}
 			return cli.RenderResult(cmd, &output.Result{
