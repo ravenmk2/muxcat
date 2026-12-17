@@ -32,6 +32,7 @@ muxcat 是一个面向基础设施后端的统一命令行客户端：以内置 
 - `muxcat doctor` 离线检查主密钥、文件结构、默认连接、实例引用及凭据解密。不访问远端服务。没有凭据时可以不配置密钥。
 - `muxcat connector describe <connector> --json` 提供叶子命令的路径、用法、简介和本地及继承的选项描述，不读取运行时参数值。
 - `muxcat tui` 为只读终端浏览器，可查看本地连接和命令选项。非交互或 JSON 模式下直接返回错误。
+- 交互表单使用 Huh v2 和 Bubble Tea v2。连接配置、凭据输入和操作确认统一通过 `cli.RunPrompt` 读取命令的 stdin、向 stderr 显示提示，保留 stdout 用于输出结果。只读 TUI 将浏览界面显示在 stdout。
 
 ## 安全
 
@@ -66,7 +67,7 @@ muxcat 是一个面向基础设施后端的统一命令行客户端：以内置 
 - SQL 查询的 JSON 与 JSONL 用 `0x` 前缀的大写十六进制保留非 UTF-8 文本的原始字节。非有限浮点数以字符串 `"NaN"`、`"+Inf"`、`"-Inf"` 表示，有限浮点数仍输出 JSON 数值。日期时间字符串支持负年份和五位以上年份。
 - 单元格格式化：文本模式（table/plain/tsv）经 `Result.CellStyle` 格式化单元格——这是 connector 的可选声明（opt-in）；未声明（nil）时为 legacy 默认：nil → 空串、`[]byte` → string、其余 `fmt.Sprint`、无类别着色。声明后按配置渲染：`NullText`（如 `NULL`）、`BinaryHex`（二进制类型列的 `[]byte` → `0x` 大写 hex，类型取自 `Result.ColumnTypes` 的 `DatabaseTypeName()`）、`DateLayout`/`TimeLayout`（`time.Time` 布局）、`Palette`（按类别着色）。table 模式总宽超过终端宽度时从最宽列压缩单元格（`…` 尾缀，列下限保护），plain/tsv/json 不截断。
 - 降级：stdin/stdout 任一为管道视为非 TTY，auto 降级 plain 且**全局禁止交互**（缺必填参数直接报 `MISSING_ARGUMENT`，绝不等待输入）。
-- 颜色：`props.defaults.color`（auto|always|never）+ `--no-color` + `NO_COLOR` 环境变量共同决定；非 TTY 强制无色。真彩色靠 lipgloss/termenv 自动检测，不加独立配置。颜色开启时，文本模式下 `Result.Syntax` 指定的 chroma lexer 会对输出做语法高亮（如 redis get 的 JSON 值）。
+- 颜色由 `props.defaults.color`（auto|always|never）、`--no-color` 和 `NO_COLOR` 环境变量共同决定，非 TTY 强制无色。Lip Gloss v2 渲染样式前由调用方判断是否启用颜色，不修改全局颜色配置。开启颜色后，文本模式按 `Result.Syntax` 选择 Chroma 语法高亮器（如 redis get 的 JSON 值），由 termenv 探测终端色彩能力和背景。
 - degraded result（携带部分数据的失败）：命令可产出部分结果仍以错误结束（如 `etcd endpoint status` 部分 endpoint 失败）。实现：`cli.RenderPartial` —— 文本模式先正常渲染部分结果到 stdout、再返回错误由 stderr 输出 `Error:`/`Hint:`；JSON 模式不渲染，把 `Result.Payload()` 挂到 `*output.Error.Data`，root 的 exitError 将其写入 failure envelope 的 `data`（ok:false + data + error）。
 
 - 命令执行前解析输出模式及全局限制，拒绝负数 `--limit` 和非正 `--timeout`。失败和成功共用输出模式，部分失败保留 `meta`。命令执行期间复用本次读取的默认值，修改输出默认值后按新值渲染。

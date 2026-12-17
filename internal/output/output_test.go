@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -189,7 +189,7 @@ func TestTableRendererSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := buf.String()
-	// lipgloss emits no ANSI escapes without a TTY
+	// Color is controlled by the caller, independent of the test terminal.
 	if strings.Contains(out, "\x1b[") {
 		t.Fatalf("table render should not emit ANSI escapes without color:\n%q", out)
 	}
@@ -668,6 +668,35 @@ func TestTableTruncationColored(t *testing.T) {
 	}
 	if !strings.Contains(out, "…") {
 		t.Fatalf("truncated cell should carry …:\n%s", out)
+	}
+}
+
+func TestTableUnicodeLayoutAndColor(t *testing.T) {
+	stubTermWidth(t, 18, true)
+	res := &Result{
+		Columns:   []string{"id", "字"},
+		Rows:      [][]any{{1, "你好👩‍💻猫咪"}, {2, "猫"}},
+		CellStyle: testCellStyle,
+	}
+	const want = "┌──┬─────────┐\n" +
+		"│id│字       │\n" +
+		"├──┼─────────┤\n" +
+		"│1 │你好👩‍💻猫…│\n" +
+		"│2 │猫       │\n" +
+		"└──┴─────────┘\n"
+	// Rendering with color first must not affect a later non-TTY render.
+	for _, color := range []bool{true, ResolveColor("always", false, false)} {
+		var buf bytes.Buffer
+		if err := NewRenderer(ModeTable, color).Render(&buf, res); err != nil {
+			t.Fatal(err)
+		}
+		got := buf.String()
+		if strings.Contains(got, "\x1b") != color {
+			t.Fatalf("unexpected escapes for color=%t: %q", color, got)
+		}
+		if ansi.Strip(got) != want {
+			t.Fatalf("unexpected layout for color=%t: %q, want %q", color, ansi.Strip(got), want)
+		}
 	}
 }
 

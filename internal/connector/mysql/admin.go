@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/huh"
+	"charm.land/huh/v2"
 	gomysql "github.com/go-sql-driver/mysql"
 	"github.com/spf13/cobra"
 
@@ -488,7 +488,7 @@ account's connection requires the CONNECTION_ADMIN privilege.`,
 				form := huh.NewForm(huh.NewGroup(
 					huh.NewConfirm().Title(fmt.Sprintf("Kill connection %d (%s@%s, %s)?", id, target.User, target.Host, summary)).Value(&confirm),
 				))
-				if err := form.Run(); err != nil {
+				if err := cli.RunPrompt(cmd, form); err != nil {
 					return err
 				}
 				if !confirm {

@@ -8,9 +8,8 @@ import (
 	"io"
 	"os"
 
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
 	"github.com/mattn/go-isatty"
-	"github.com/muesli/termenv"
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/connector"
@@ -146,14 +145,7 @@ func exitError(cmd *cobra.Command, err error) int {
 // Error:/Hint: labels highlighted when color is on. The message bodies stay
 // unstyled so pipes and logs lose nothing but the ANSI labels.
 func renderError(w io.Writer, e *output.Error, color bool) {
-	r := lipgloss.DefaultRenderer()
-	if color {
-		// The color decision is already made (ResolveColor on stderr's
-		// TTY); force the profile so lipgloss's own stdout-based detection
-		// cannot veto it.
-		r.SetColorProfile(termenv.TrueColor)
-	}
-	errStyle, hintStyle := r.NewStyle(), r.NewStyle()
+	errStyle, hintStyle := lipgloss.NewStyle(), lipgloss.NewStyle()
 	if color {
 		errStyle = errStyle.Bold(true).Foreground(lipgloss.Color("#E06C75"))
 		hintStyle = hintStyle.Foreground(lipgloss.Color("#2D9CDB"))

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/huh"
+	"charm.land/huh/v2"
 	"github.com/spf13/cobra"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -43,7 +43,7 @@ func confirmDestructive(cmd *cobra.Command, prompt string) error {
 	form := huh.NewForm(huh.NewGroup(
 		huh.NewConfirm().Title(prompt).Value(&confirm),
 	))
-	if err := form.Run(); err != nil {
+	if err := cli.RunPrompt(cmd, form); err != nil {
 		return err
 	}
 	if !confirm {

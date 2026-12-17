@@ -3,12 +3,10 @@ package cli
 import (
 	"context"
 	"fmt"
-	"os"
 	"time"
 
-	"github.com/charmbracelet/huh"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/muesli/termenv"
+	"charm.land/huh/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/output"
@@ -26,14 +24,8 @@ type upgradeTheme struct {
 }
 
 func newUpgradeTheme(color bool) upgradeTheme {
-	r := lipgloss.DefaultRenderer()
-	if color {
-		// The color decision is already made via ResolveColor; force the
-		// profile so lipgloss's own detection cannot veto it.
-		r.SetColorProfile(termenv.TrueColor)
-	}
 	style := func(hex string) lipgloss.Style {
-		s := r.NewStyle()
+		s := lipgloss.NewStyle()
 		if color {
 			return s.Foreground(lipgloss.Color(hex))
 		}
@@ -145,7 +137,7 @@ func newUpgradeCmd(version string) *cobra.Command {
 						Title(fmt.Sprintf("Upgrade muxcat from %s to %s?", plan.From, plan.To)).
 						Value(&confirm),
 				))
-				if err := form.Run(); err != nil {
+				if err := RunPrompt(cmd, form); err != nil {
 					return err
 				}
 				if !confirm {
@@ -164,7 +156,7 @@ func newUpgradeCmd(version string) *cobra.Command {
 				_, _ = fmt.Fprintf(out, "%-10s%s\n", "location:", theme.path.Render(target))
 			}
 
-			bar := upgrade.NewBar(os.Stderr, rt.TTY && mode != output.ModeJSON, color)
+			bar := upgrade.NewBar(cmd.ErrOrStderr(), rt.TTY && mode != output.ModeJSON, fancy && color)
 			res, err := upgrade.Apply(ctx, client, plan, opts, bar.Update)
 			bar.Finish()
 			if err != nil {

@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
 )
 
 // Result is what a command hands to a Renderer.
@@ -62,8 +62,8 @@ type Renderer interface {
 	Render(w io.Writer, r *Result) error
 }
 
-// NewRenderer constructs a Renderer for the given mode. color only affects
-// table mode.
+// NewRenderer constructs a Renderer for the given mode. Color enables styled
+// table and plain cells and syntax highlighting in text modes.
 func NewRenderer(mode Mode, color bool) Renderer {
 	switch mode {
 	case ModeJSON:

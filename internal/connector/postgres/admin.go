@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/huh"
+	"charm.land/huh/v2"
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
@@ -514,7 +514,7 @@ readonly connection.`,
 				form := huh.NewForm(huh.NewGroup(
 					huh.NewConfirm().Title(fmt.Sprintf("%s backend %d (%v, %v)?", action, pid, nullStr(target.User), summary)).Value(&confirm),
 				))
-				if err := form.Run(); err != nil {
+				if err := cli.RunPrompt(cmd, form); err != nil {
 					return err
 				}
 				if !confirm {

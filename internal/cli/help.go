@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 
@@ -22,11 +22,11 @@ type helpTheme struct {
 	flag   lipgloss.Style
 }
 
-func newHelpTheme(r *lipgloss.Renderer) helpTheme {
+func newHelpTheme() helpTheme {
 	return helpTheme{
-		header: r.NewStyle().Bold(true).Foreground(lipgloss.Color("#7D56F4")),
-		name:   r.NewStyle().Foreground(lipgloss.Color("#04B575")),
-		flag:   r.NewStyle().Foreground(lipgloss.Color("#2D9CDB")),
+		header: lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#7D56F4")),
+		name:   lipgloss.NewStyle().Foreground(lipgloss.Color("#04B575")),
+		flag:   lipgloss.NewStyle().Foreground(lipgloss.Color("#2D9CDB")),
 	}
 }
 
@@ -78,23 +78,24 @@ func helpTTY() bool {
 // Cobra's template function table is process-global. Register once before
 // any concurrent command construction or rendering.
 func init() {
+	theme := newHelpTheme()
 	cobra.AddTemplateFunc("styleHeader", func(cmd *cobra.Command, s string) string {
 		if !helpColor(cmd) {
 			return s
 		}
-		return newHelpTheme(lipgloss.DefaultRenderer()).headerText(s)
+		return lipgloss.Sprint(theme.headerText(s))
 	})
 	cobra.AddTemplateFunc("styleName", func(cmd *cobra.Command, s string) string {
 		if !helpColor(cmd) {
 			return s
 		}
-		return newHelpTheme(lipgloss.DefaultRenderer()).nameText(s)
+		return lipgloss.Sprint(theme.nameText(s))
 	})
 	cobra.AddTemplateFunc("styleFlags", func(cmd *cobra.Command, s string) string {
 		if !helpColor(cmd) {
 			return s
 		}
-		return newHelpTheme(lipgloss.DefaultRenderer()).flags(s)
+		return lipgloss.Sprint(theme.flags(s))
 	})
 }
 

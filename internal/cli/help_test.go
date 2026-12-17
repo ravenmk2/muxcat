@@ -2,12 +2,9 @@ package cli
 
 import (
 	"bytes"
-	"io"
 	"strings"
 	"testing"
 
-	"github.com/charmbracelet/lipgloss"
-	"github.com/muesli/termenv"
 	"github.com/spf13/cobra"
 )
 
@@ -72,12 +69,9 @@ func TestSubcommandHelpPlainNonTTY(t *testing.T) {
 	}
 }
 
-// The colored branch: with a forced color profile the theme must emit ANSI
-// escapes; with color off the style functions must be the identity.
+// Lip Gloss v2 styles render ANSI before the template adapts them to stdout.
 func TestHelpThemeBranches(t *testing.T) {
-	r := lipgloss.NewRenderer(io.Discard)
-	r.SetColorProfile(termenv.TrueColor)
-	theme := newHelpTheme(r)
+	theme := newHelpTheme()
 
 	if got := theme.headerText("Usage:"); !strings.Contains(got, "\x1b[") {
 		t.Fatalf("colored header should contain ANSI escapes: %q", got)

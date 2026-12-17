@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/huh"
+	"charm.land/huh/v2"
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 
@@ -132,8 +132,8 @@ func readConnCredential(cmd *cobra.Command, flag, label string) ([]byte, error) 
 		var value string
 		form := huh.NewForm(huh.NewGroup(
 			huh.NewInput().Title("New " + label).EchoMode(huh.EchoModePassword).Value(&value),
-		)).WithOutput(cmd.ErrOrStderr())
-		if err := form.Run(); err != nil {
+		))
+		if err := RunPrompt(cmd, form); err != nil {
 			return nil, output.NewError(output.CodeGeneral, label+" prompt cancelled or unavailable", "")
 		}
 		return []byte(value), nil

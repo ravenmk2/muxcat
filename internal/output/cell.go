@@ -6,11 +6,9 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/charmbracelet/lipgloss"
-	"github.com/muesli/termenv"
+	"charm.land/lipgloss/v2"
 
 	"github.com/ravenmk2/muxcat/internal/jsonutil"
 )
@@ -53,7 +51,6 @@ func (s *CellStyle) FormatCell(v any, dbType string, color bool) string {
 	// color off) naturally degrades to plain text.
 	pal := CellPalette{}
 	if color && s.Palette != nil {
-		forceColorProfile()
 		pal = *s.Palette
 	}
 	switch val := v.(type) {
@@ -102,7 +99,6 @@ func (s *CellStyle) FormatColumn(column string, v any, dbType string, color bool
 		return legacyCell(v)
 	}
 	if color && s.ColumnStyle != nil {
-		forceColorProfile()
 		if out, ok := s.ColumnStyle(column, v, color); ok {
 			return out
 		}
@@ -128,19 +124,6 @@ func legacyCell(v any) string {
 		return n.String()
 	}
 	return fmt.Sprint(v)
-}
-
-// forceProfileOnce guards forceColorProfile.
-var forceProfileOnce sync.Once
-
-// forceColorProfile forces lipgloss's default renderer to TrueColor so the
-// already-made color decision cannot be vetoed by stdout-based detection
-// (same pattern as cli.renderError). Palette styles consult the renderer's
-// profile at Render time, so this also covers styles built earlier.
-func forceColorProfile() {
-	forceProfileOnce.Do(func() {
-		lipgloss.DefaultRenderer().SetColorProfile(termenv.TrueColor)
-	})
 }
 
 // binaryTypes are the DatabaseTypeName() tokens whose []byte values render

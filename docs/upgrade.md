@@ -23,7 +23,7 @@ muxcat upgrade --attempts 5     # 单个资产的下载尝试次数，默认 10
 3. **下载（Apply）**：资产名 `muxcat_{version}_{GOOS}_{GOARCH}.tar.gz`（Windows 为 `.zip`；资产名不带 v 前缀，下载 URL 的 tag 带 v 前缀），连同 `checksums.txt` 下载到系统临时目录。
    - 重试：网络错误 / 连接停滞 / 5xx / 429 可重试，其余 4xx 立即失败；指数退避 500ms 起、×2、5s 封顶、全 jitter；总尝试次数为 `--attempts`；整体受 `--timeout` context 约束（超时映射 `TIMEOUT`，错误信息报告**实际**尝试次数）。
    - 停滞检测：单次尝试 30s 无任何数据流入（含等待响应头阶段）即中止该次尝试并判为可重试（`IdleTimeout`）；缓慢但持续有数据的下载不受影响，不会被中途掐断。
-   - 进度：TTY 且非 json 模式时在 **stderr** 显示 charm（bubbles/progress）进度条，保持 stdout 可管道；`Content-Length` 未知时降级为已下载字节数。
+   - TTY 且非 JSON 模式时在 **stderr** 显示 Bubbles v2 进度条。仅在 table 模式且允许颜色时使用渐变，plain 和 tsv 模式下使用无色进度条。`Content-Length` 未知时显示已下载字节数。
 4. **校验**：解析 `checksums.txt`（`<sha256>  <文件名>` 行格式），对资产做 SHA256 比对；缺条目或不符报 `UPGRADE_FAILED`。
 5. **解压**：按扩展名选择 tar.gz / zip，取出 `muxcat` / `muxcat.exe`，置 0755。
 6. **自替换**：`os.Executable()` + `EvalSymlinks` 定位真实路径；先在目标目录探测可写性，不可写报 `UPGRADE_FAILED` + hint（换 `~/.local/bin` 或提权）。

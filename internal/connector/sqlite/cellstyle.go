@@ -1,7 +1,7 @@
 package sqlite
 
 import (
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
 
 	"github.com/ravenmk2/muxcat/internal/output"
 )

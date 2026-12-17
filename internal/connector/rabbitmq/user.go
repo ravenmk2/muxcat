@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/huh"
+	"charm.land/huh/v2"
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
@@ -140,7 +140,7 @@ func resolveUserPassword(cmd *cobra.Command, required bool) (string, error) {
 				EchoMode(huh.EchoModePassword).
 				Value(&password),
 		))
-		if err := form.Run(); err != nil {
+		if err := cli.RunPrompt(cmd, form); err != nil {
 			return "", err
 		}
 	case required:

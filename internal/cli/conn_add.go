@@ -1,7 +1,7 @@
 package cli
 
 import (
-	"github.com/charmbracelet/huh"
+	"charm.land/huh/v2"
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/config"
@@ -22,8 +22,8 @@ func RunConnAddForm(cmd *cobra.Command, groups ...*huh.Group) error {
 			Title("Test connection before saving?").
 			Affirmative("Yes").Negative("Skip test").Value(&test)))
 	}
-	form := huh.NewForm(groups...).WithInput(cmd.InOrStdin()).WithOutput(cmd.ErrOrStderr())
-	if err := form.RunWithContext(cmd.Context()); err != nil {
+	form := huh.NewForm(groups...)
+	if err := RunPrompt(cmd, form); err != nil {
 		return err
 	}
 	if !test {

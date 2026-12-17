@@ -5,7 +5,8 @@ import (
 	"io"
 	"time"
 
-	"github.com/charmbracelet/bubbles/progress"
+	"charm.land/bubbles/v2/progress"
+	"charm.land/lipgloss/v2"
 )
 
 // Bar is a single-line download progress display written to w (stderr in
@@ -21,11 +22,16 @@ type Bar struct {
 // NewBar builds a progress bar. enabled should be false for non-TTY or JSON
 // output; color controls the gradient fill (off keeps the bar unstyled).
 func NewBar(w io.Writer, enabled, color bool) *Bar {
-	opts := []progress.Option{progress.WithWidth(40)}
+	opts := []progress.Option{progress.WithWidth(40), progress.WithFillCharacters('█', '░')}
 	if color {
-		opts = append(opts, progress.WithGradient("#7D56F4", "#04B575"))
+		opts = append(opts, progress.WithColors(lipgloss.Color("#7D56F4"), lipgloss.Color("#04B575")))
 	}
-	return &Bar{w: w, model: progress.New(opts...), enabled: enabled}
+	model := progress.New(opts...)
+	if !color {
+		// Bubbles v2 colors both parts even without a gradient.
+		model.FullColor, model.EmptyColor = lipgloss.NoColor{}, lipgloss.NoColor{}
+	}
+	return &Bar{w: w, model: model, enabled: enabled}
 }
 
 // Update renders the bar, throttled to ~15fps unless the download is done.

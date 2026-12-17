@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/charmbracelet/huh"
+	"charm.land/huh/v2"
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/connector"
@@ -43,7 +43,7 @@ func browse(cmd *cobra.Command) error {
 		}
 		var index int
 		field := huh.NewSelect[int]().Title(title).Description(description).Options(options...).Height(12).Value(&index)
-		err := huh.NewForm(huh.NewGroup(field)).WithInput(cmd.InOrStdin()).WithOutput(cmd.OutOrStdout()).Run()
+		err := runForm(cmd, huh.NewForm(huh.NewGroup(field)), cmd.OutOrStdout())
 		return index, err
 	}
 	names := connector.Names()

@@ -5,8 +5,8 @@ import (
 	"io"
 	"os"
 
-	"github.com/charmbracelet/lipgloss"
-	"github.com/charmbracelet/lipgloss/table"
+	"charm.land/lipgloss/v2"
+	"charm.land/lipgloss/v2/table"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"
 )
@@ -70,8 +70,8 @@ func (t *tableRenderer) Render(w io.Writer, r *Result) error {
 // with an ANSI-aware truncate and a … tail. Purely presentational: the
 // data is untouched, and plain/tsv/json outputs are never truncated.
 func truncateColumns(headers []string, rows [][]string, termW int) {
-	// Border chars (n+1) plus the lipgloss table's default cell padding
-	// (1 space each side, 2n).
+	// Reserve room for the n+1 borders and keep the historical two-cell
+	// allowance per column, even though the default style has no padding.
 	overhead := 3*len(headers) + 1
 	natural := make([]int, len(headers))
 	for j, h := range headers {

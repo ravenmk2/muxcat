@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/huh"
+	"charm.land/huh/v2"
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
@@ -238,8 +238,8 @@ func promptAddForm(cmd *cobra.Command) (addForm, error) {
 				huh.NewOption("both", "both"),
 			).
 			Value(&kind),
-	)).WithInput(cmd.InOrStdin()).WithOutput(cmd.ErrOrStderr())
-	if err := first.RunWithContext(cmd.Context()); err != nil {
+	))
+	if err := cli.RunPrompt(cmd, first); err != nil {
 		return form, err
 	}
 	var groups []*huh.Group
@@ -372,7 +372,7 @@ func newConnRmCmd() *cobra.Command {
 				form := huh.NewForm(huh.NewGroup(
 					huh.NewConfirm().Title("Remove connection " + name + "?").Value(&confirm),
 				))
-				if err := form.Run(); err != nil {
+				if err := cli.RunPrompt(cmd, form); err != nil {
 					return err
 				}
 				if !confirm {
