@@ -1,0 +1,19 @@
+name: Test macOS
+
+on:
+  schedule:
+    - cron: '23 18 * * 0' # Monday 02:23 UTC+8
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: macos-latest
+    env:
+      CGO_ENABLED: 0
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test ./...
