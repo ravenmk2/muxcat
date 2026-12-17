@@ -9,7 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"go.etcd.io/etcd/api/v3/etcdserverpb"
+	"go.etcd.io/etcd/api/v3/mvccpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
+	clientv3 "go.etcd.io/etcd/client/v3"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
 	"github.com/ravenmk2/muxcat/internal/output"
@@ -457,6 +460,42 @@ func TestConnectorMounted(t *testing.T) {
 	}
 }
 
+func TestKVBinaryAndEmptyValues(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{"", `""`},
+		{"\x00", `"\u0000"`},
+		{"/4A=", `"/4A="`},
+		{"\xff\x80", `{"base64":"/4A="}`},
+	} {
+		result := &output.Result{Value: map[string]any{"value": kvBytes(tc.raw)}, Bare: true}
+		data, err := json.Marshal(result.Payload())
+		if err != nil || string(data) != `{"value":`+tc.want+`}` {
+			t.Fatalf("JSON value %q: %s, %v", tc.raw, data, err)
+		}
+		var buf bytes.Buffer
+		if err := output.NewRenderer(output.ModePlain, false).Render(&buf, result); err != nil || buf.String() != tc.raw+"\n" {
+			t.Fatalf("bare value %q: %q, %v", tc.raw, buf.String(), err)
+		}
+	}
+}
+
+func TestWatchEventPreservesBinaryAndRevision(t *testing.T) {
+	ev := &clientv3.Event{Type: mvccpb.PUT, Kv: &mvccpb.KeyValue{
+		Key: []byte{0xff}, Value: []byte{0x80}, ModRevision: 9007199254740993,
+	}}
+	data, err := json.Marshal(watchEvent(ev))
+	if err != nil || string(data) != `{"key":{"base64":"/w=="},"mod_revision":9007199254740993,"type":"PUT","value":{"base64":"gA=="}}` {
+		t.Fatalf("PUT event: %s, %v", data, err)
+	}
+	ev.Type = mvccpb.DELETE
+	if _, exists := watchEvent(ev)["value"]; exists {
+		t.Error("DELETE includes a value")
+	}
+}
+
 // TestWatchFlagValidation covers watch's flag validation before dialing.
 func TestWatchFlagValidation(t *testing.T) {
 	setupEnv(t)
@@ -537,6 +576,23 @@ func TestClusterCommandsUnreachable(t *testing.T) {
 		if output.ExitCode(err) != output.ExitConnect {
 			t.Fatalf("%v: exit = %d, want %d", args, output.ExitCode(err), output.ExitConnect)
 		}
+	}
+}
+
+func TestStatusRowRetainsHealthAndLargeIDs(t *testing.T) {
+	sparse := statusRow("127.0.0.1:2379", &clientv3.StatusResponse{Version: "3.5"})
+	if sparse[1] != nil || sparse[4] != nil || sparse[2] != "3.5" {
+		t.Fatal("missing header should leave member and leadership unknown")
+	}
+	resp := &clientv3.StatusResponse{
+		Header:  &etcdserverpb.ResponseHeader{MemberId: 18446744073709551615},
+		Leader:  18446744073709551615,
+		Version: "3.5", DbSize: 128, RaftTerm: 3, RaftIndex: 100, RaftAppliedIndex: 99,
+		Errors: []string{"NOSPACE", "CORRUPT"},
+	}
+	data, err := json.Marshal(statusRow("127.0.0.1:2379", resp))
+	if err != nil || string(data) != `["127.0.0.1:2379",18446744073709551615,"3.5",128,true,3,100,99,"NOSPACE, CORRUPT"]` {
+		t.Fatalf("status: %s, %v", data, err)
 	}
 }
 

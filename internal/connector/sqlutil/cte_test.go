@@ -2,6 +2,15 @@ package sqlutil
 
 import "testing"
 
+func TestSQLiteStatement(t *testing.T) {
+	const trigger = "CREATE TRIGGER log AFTER INSERT ON t BEGIN INSERT INTO u VALUES (';'); DELETE FROM v; END;"
+	for _, stmt := range []string{trigger, "SELECT 1; SELECT 2;", "WITH t AS (SELECT ';') SELECT * FROM t;"} {
+		if got, returning := SQLiteStatement(stmt + " /* returning */ ; -- tail"); got != stmt || returning {
+			t.Errorf("SQLiteStatement(%q) = %q, %v", stmt, got, returning)
+		}
+	}
+}
+
 func TestRouteCTE(t *testing.T) {
 	for _, tc := range []struct {
 		dialect Dialect

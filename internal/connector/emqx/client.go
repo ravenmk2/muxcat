@@ -73,9 +73,9 @@ func newClientLsCmd() *cobra.Command {
 					strOf(it, "username"),
 					strOf(it, "node"),
 					strOf(it, "ip_address"),
-					intOf(it, "port"),
+					numericField(it["port"]),
 					it["connected"],
-					strOf(it, "connected_at"),
+					it["connected_at"],
 				})
 			}
 			return cli.RenderResult(cmd, &output.Result{

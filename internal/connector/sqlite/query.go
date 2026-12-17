@@ -3,7 +3,6 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	"regexp"
 	"strings"
 	"time"
 
@@ -22,14 +21,9 @@ var queryVerbs = map[string]bool{
 	"EXPLAIN": true, "VALUES": true, "TABLE": true,
 }
 
-// returningRe detects INSERT/UPDATE/DELETE ... RETURNING, which produces a
-// result set despite being a write statement. Known limitation: a string
-// literal containing the word "returning" trips the heuristic (the only
-// effect is the query path reporting rows_affected as 0).
-var returningRe = regexp.MustCompile(`(?i)\bRETURNING\b`)
-
 func routeSQL(sqlText string) (string, bool) {
 	kw := firstKeyword(sqlText)
+	sqlText, returning := sqlutil.SQLiteStatement(sqlText)
 	if kw == "WITH" {
 		return sqlutil.RouteCTE(sqlText, sqlutil.SQLite)
 	}
@@ -37,8 +31,8 @@ func routeSQL(sqlText string) (string, bool) {
 		return sqlText, true
 	}
 	switch kw {
-	case "INSERT", "UPDATE", "DELETE":
-		return sqlText, returningRe.MatchString(sqlText)
+	case "INSERT", "UPDATE", "DELETE", "REPLACE":
+		return sqlText, returning
 	}
 	return sqlText, false
 }
@@ -63,10 +57,9 @@ func newQueryCmd() *cobra.Command {
 		Short: "Execute SQL (SELECT-like statements return a result set, others report rows_affected)",
 		Long: `Execute SQL from a single argument. For a single statement,
 SELECT/PRAGMA/EXPLAIN/VALUES/TABLE returns a result set, as
-does INSERT/UPDATE/DELETE ... RETURNING; anything else runs via
+does INSERT/REPLACE/UPDATE/DELETE ... RETURNING; anything else runs via
 Exec and reports rows_affected. For WITH, the outer statement and
-its RETURNING clause determine the result. Without WITH, the word
-"returning" in a string literal can trigger result set handling.
+its RETURNING clause determine the result.
 
 Multiple statements separated by semicolons go to the driver together.
 Only one result is shown. For consecutive SELECTs you get the last
@@ -176,7 +169,7 @@ func newTablesCmd() *cobra.Command {
 
 			rs, err := db.QueryContext(ctx,
 				`SELECT name, type FROM sqlite_master
-				 WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%'
+				 WHERE type IN ('table','view') AND name NOT GLOB 'sqlite_*'
 				 ORDER BY type, name`)
 			if err != nil {
 				return classifyErr(err, "query failed")
@@ -226,7 +219,7 @@ func newSchemaCmd() *cobra.Command {
 			query := `SELECT sql FROM sqlite_master WHERE sql IS NOT NULL`
 			params := []any{}
 			if len(args) == 1 {
-				query += ` AND name = ?`
+				query += ` AND name = ? COLLATE NOCASE`
 				params = append(params, args[0])
 			}
 			query += ` ORDER BY rowid`

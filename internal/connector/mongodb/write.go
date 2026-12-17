@@ -64,7 +64,7 @@ func parseDocsInput(s string, jsonl bool) (docs []any, single bool, err error) {
 				continue
 			}
 			var d bson.D
-			if err := bson.UnmarshalExtJSON([]byte(line), false, &d); err != nil {
+			if err := decodeExtJSON(line, &d); err != nil {
 				return nil, false, output.NewError(output.CodeConfigInvalid,
 					fmt.Sprintf("invalid JSON on line %d: %s", i+1, err), "")
 			}
@@ -77,12 +77,16 @@ func parseDocsInput(s string, jsonl bool) (docs []any, single bool, err error) {
 		}
 		return docs, false, nil
 	}
-	var d bson.D
-	if err := bson.UnmarshalExtJSON([]byte(s), false, &d); err == nil {
+	if !strings.HasPrefix(strings.TrimSpace(s), "[") {
+		var d bson.D
+		if err := decodeExtJSON(s, &d); err != nil {
+			return nil, false, output.NewError(output.CodeConfigInvalid,
+				"invalid document JSON: "+err.Error(), "use an array or --jsonl for multiple documents")
+		}
 		return []any{d}, true, nil
 	}
 	var a bson.A
-	if err := bson.UnmarshalExtJSON([]byte(s), false, &a); err != nil {
+	if err := decodeExtJSON(s, &a); err != nil {
 		return nil, false, output.NewError(output.CodeConfigInvalid,
 			"invalid document JSON: "+err.Error(),
 			`accepted shapes: a single document {"a":1}, an array [{...},{...}], or line-delimited JSON with --jsonl`)
@@ -102,20 +106,24 @@ func parseDocsInput(s string, jsonl bool) (docs []any, single bool, err error) {
 	return docs, false, nil
 }
 
-// parseUpdateDoc parses the update argument: an Extended JSON document,
-// either with update operators ($set, ...) or a replacement document; it
-// must not be empty.
+// parseUpdateDoc accepts the operator documents supported by UpdateOne/Many.
 func parseUpdateDoc(s string) (bson.D, error) {
 	var d bson.D
-	if err := bson.UnmarshalExtJSON([]byte(s), false, &d); err != nil {
+	if err := decodeExtJSON(s, &d); err != nil {
 		return nil, output.NewError(output.CodeConfigInvalid,
 			"invalid update JSON: "+err.Error(),
-			`examples: {"$set":{"status":"done"}} or a replacement document`)
+			`example: {"$set":{"status":"done"}}`)
 	}
 	if len(d) == 0 {
 		return nil, output.NewError(output.CodeConfigInvalid,
 			"the update document must not be empty",
-			`examples: {"$set":{"status":"done"}} or a replacement document`)
+			`example: {"$set":{"status":"done"}}`)
+	}
+	for _, e := range d {
+		if !strings.HasPrefix(e.Key, "$") {
+			return nil, output.NewError(output.CodeConfigInvalid,
+				"update requires an operator document", `example: {"$set":{"status":"done"}}`)
+		}
 	}
 	return d, nil
 }
@@ -128,7 +136,8 @@ func newInsertCmd() *cobra.Command {
 is a single Extended JSON document (InsertOne), an Extended JSON array
 of documents (InsertMany), or — with --jsonl — line-delimited documents
 (mongoimport convention), given as the positional argument, via
---file <path>, --file - (stdin), or a piped stdin.`,
+--file <path>, --file - (stdin), or a piped stdin. Use $numberDecimal
+or a string for integers outside the signed 64-bit range.`,
 		Args: cobra.RangeArgs(1, 2),
 		Example: `  muxcat mongodb insert users '{"name":"a","age":30}'
   muxcat mongodb insert users '[{"name":"a"},{"name":"b"}]'
@@ -213,7 +222,7 @@ func newUpdateCmd() *cobra.Command {
 		Short: "Update documents (single by default, --many for all matches)",
 		Long: `Update documents in a collection. filter is an Extended JSON query
 document; update is an Extended JSON document with update operators
-(e.g. {"$set":...}) or a replacement document. By default only the
+(e.g. {"$set":...}). By default only the
 first matching document is updated (UpdateOne); --many updates all
 matches, --upsert inserts when nothing matches.`,
 		Args: cli.ExactArgs(3, "<collection> <filter> <update>", "collection", "filter", "update"),

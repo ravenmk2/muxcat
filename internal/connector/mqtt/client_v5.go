@@ -14,6 +14,8 @@ import (
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/eclipse/paho.golang/paho"
 	"github.com/gorilla/websocket"
+
+	"github.com/ravenmk2/muxcat/internal/output"
 )
 
 // clientV5 is the MQTT 5.0 client (paho.golang).
@@ -77,12 +79,16 @@ func (c *clientV5) Close() {
 }
 
 func (c *clientV5) Publish(ctx context.Context, topic string, payload []byte, qos byte, retain bool) error {
-	_, err := c.c.Publish(ctx, &paho.Publish{
+	ack, err := c.c.Publish(ctx, &paho.Publish{
 		Topic:   topic,
 		QoS:     qos,
 		Retain:  retain,
 		Payload: payload,
 	})
+	// Paho can return a negative PUBREC or PUBCOMP with a nil error.
+	if ack != nil && ack.ReasonCode >= 0x80 {
+		return output.NewError(output.CodeQueryError, "publish refused (code 0x"+hexByte(ack.ReasonCode)+")", "check the broker's publish policy")
+	}
 	if err != nil {
 		return classifyV5(err, c.password)
 	}
@@ -90,14 +96,22 @@ func (c *clientV5) Publish(ctx context.Context, topic string, payload []byte, qo
 }
 
 func (c *clientV5) Subscribe(ctx context.Context, filter string, qos byte, handler func(Message)) error {
-	c.router.RegisterHandler(filter, func(p *paho.Publish) {
+	// Each clean session subscribes to one filter. Let the broker resolve
+	// shared subscriptions, whose published topic omits the group prefix.
+	c.router.DefaultHandler(func(p *paho.Publish) {
 		handler(Message{Topic: p.Topic, Payload: p.Payload, QoS: p.QoS, Retained: p.Retain})
 	})
-	_, err := c.c.Subscribe(ctx, &paho.Subscribe{
+	ack, err := c.c.Subscribe(ctx, &paho.Subscribe{
 		Subscriptions: []paho.SubscribeOptions{{Topic: filter, QoS: qos}},
 	})
+	if ack != nil && len(ack.Reasons) == 1 && ack.Reasons[0] > qos {
+		return output.NewError(output.CodeQueryError, "subscription refused (code 0x"+hexByte(ack.Reasons[0])+")", "check the topic filter and ACL permissions")
+	}
 	if err != nil {
 		return classifyV5(err, c.password)
+	}
+	if ack == nil || len(ack.Reasons) != 1 {
+		return output.NewError(output.CodeQueryError, "invalid MQTT subscription acknowledgment", "")
 	}
 	return nil
 }

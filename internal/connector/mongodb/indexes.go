@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -117,7 +118,7 @@ func indexRow(d bson.D) []any {
 // document such as {"email":1} or {"loc":"2dsphere"}.
 func parseIndexKeys(s string) (bson.D, error) {
 	var d bson.D
-	if err := bson.UnmarshalExtJSON([]byte(s), false, &d); err != nil {
+	if err := decodeExtJSON(s, &d); err != nil {
 		return nil, output.NewError(output.CodeConfigInvalid,
 			"invalid keys JSON: "+err.Error(), `examples: {"email":1}, {"loc":"2dsphere"}`)
 	}
@@ -150,9 +151,9 @@ func newIndexesCreateCmd() *cobra.Command {
 				return err
 			}
 			ttl, _ := cmd.Flags().GetInt("ttl")
-			if ttl < 0 {
+			if ttl < 0 || ttl > math.MaxInt32 {
 				return output.NewError(output.CodeConfigInvalid,
-					fmt.Sprintf("invalid --ttl value: %d", ttl), "must be >= 0 (seconds)")
+					fmt.Sprintf("invalid --ttl value: %d", ttl), "must be between 0 and 2147483647 seconds")
 			}
 			timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
 			if err != nil {
@@ -197,7 +198,7 @@ func newIndexesCreateCmd() *cobra.Command {
 	c.Flags().String("name", "", "index name (default: server-generated from the keys)")
 	c.Flags().Bool("unique", false, "create a unique index")
 	c.Flags().Bool("sparse", false, "create a sparse index")
-	c.Flags().Int("ttl", 0, "expire documents after N seconds (TTL index)")
+	c.Flags().Int("ttl", 0, "expire documents after N seconds (0-2147483647)")
 	return c
 }
 

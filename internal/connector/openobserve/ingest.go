@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -37,11 +38,11 @@ func newIngestLogsCmd() *cobra.Command {
 		Short: "Ingest log records (POST /api/{org}/{stream}/_json or _multi)",
 		Long: `Ingest log records into a stream. The payload comes from
 --file <path>, --file - (stdin), or a piped stdin. --format json
-expects a JSON array of records (the _json endpoint); --format
+expects a nonempty JSON array of objects (the _json endpoint); --format
 multi expects NDJSON, one JSON object per line (the _multi
 endpoint). The payload is validated client-side before it is sent.
-Partial ingest failures are reported per record on stderr, but the
-exit code stays 0 for a completed exchange.`,
+The response reports failures per stream. Text modes also warn on
+stderr. A completed exchange with partial failures exits 0.`,
 		Args: cli.ExactArgs(1, "<stream>", "stream"),
 		Example: `  muxcat openobserve ingest logs app_logs --file records.json
   echo '[{"level":"info","msg":"hello"}]' | muxcat openobserve ingest logs app_logs
@@ -158,28 +159,37 @@ func stdinIsCharDevice(cmd *cobra.Command) bool {
 }
 
 // validateIngestBody pre-checks the payload client-side: json must be a
-// JSON array; multi must be valid JSON on every non-empty line.
+// nonempty array of objects; multi must have an object on each nonempty line.
 func validateIngestBody(format string, body []byte) error {
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 {
 		return output.NewError(output.CodeConfigInvalid, "input is empty", "")
 	}
+	if !utf8.Valid(body) {
+		return output.NewError(output.CodeConfigInvalid, "records must be UTF-8", "")
+	}
 	switch format {
 	case "json":
 		var records []json.RawMessage
-		if err := json.Unmarshal(trimmed, &records); err != nil {
+		if err := json.Unmarshal(body, &records); err != nil || len(records) == 0 {
 			return output.NewError(output.CodeConfigInvalid,
-				"input must be a JSON array of records: "+err.Error(),
+				"input must be a nonempty JSON array of records",
 				"the _json endpoint expects a JSON array; use --format multi for NDJSON lines")
 		}
+		for i, record := range records {
+			if record[0] != '{' {
+				return output.NewError(output.CodeConfigInvalid, fmt.Sprintf("record %d must be a JSON object", i+1), "")
+			}
+		}
 	case "multi":
-		for i, line := range bytes.Split(trimmed, []byte("\n")) {
-			if len(bytes.TrimSpace(line)) == 0 {
+		for i, line := range bytes.Split(body, []byte("\n")) {
+			line = bytes.Trim(line, " \t\r")
+			if len(line) == 0 {
 				continue
 			}
-			if !json.Valid(line) {
+			if line[0] != '{' || !json.Valid(line) {
 				return output.NewError(output.CodeConfigInvalid,
-					fmt.Sprintf("line %d is not valid JSON", i+1),
+					fmt.Sprintf("line %d must be a valid JSON object", i+1),
 					"the _multi endpoint expects one JSON object per line")
 			}
 		}

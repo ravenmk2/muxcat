@@ -51,16 +51,35 @@ func TestParseUpdateDoc(t *testing.T) {
 	if err != nil || len(d) != 1 {
 		t.Fatalf("operator doc: d=%v err=%v", d, err)
 	}
-	// A document without $-keys passes through as replacement semantics.
-	d, err = parseUpdateDoc(`{"a":1}`)
-	if err != nil || len(d) != 1 {
-		t.Fatalf("replacement doc: d=%v err=%v", d, err)
-	}
-	for _, bad := range []string{`{}`, `nope`, `[1]`} {
+	for _, bad := range []string{`{}`, `nope`, `[1]`, `{"a":1}`, `{"$set":{"a":2},"b":1}`} {
 		if _, err := parseUpdateDoc(bad); err == nil ||
 			output.ToError(err).Code != output.CodeConfigInvalid {
 			t.Fatalf("update %q: err=%v, want CONFIG_INVALID", bad, err)
 		}
+	}
+}
+
+func TestStrictDocumentInput(t *testing.T) {
+	for _, s := range []string{
+		`null`, `{"a":1} {"b":2}`, `[{"a":1}] []`,
+		`{"nested":[{"n":9223372036854775808}]}`,
+		`[{"n":-9223372036854775809}]`,
+		`{"$set":{"n":{"$numberLong":"s3cret"}}}`,
+	} {
+		if _, _, err := parseDocsInput(s, false); err == nil || strings.Contains(err.Error(), "s3cret") {
+			t.Fatal("invalid input accepted or error exposed a value")
+		}
+	}
+	if _, _, err := parseDocsInput("{}\n{} {}\n", true); err == nil || !strings.Contains(err.Error(), "line 2") {
+		t.Fatalf("JSONL: %v", err)
+	}
+	docs, _, err := parseDocsInput(`[{"n":9223372036854775807,"x":{"$numberDecimal":"9223372036854775808"}}]`, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := compactExtJSON(docs[0], false)
+	if err != nil || got != `{"n":9223372036854775807,"x":{"$numberDecimal":"9223372036854775808"}}` {
+		t.Fatalf("numeric round trip: %s (%v)", got, err)
 	}
 }
 

@@ -51,6 +51,10 @@ etcd connector 接入 etcd v3 API（仅 v3），驱动为 `go.etcd.io/etcd/clien
 | `etcd del <key>` | `--prefix`（危险操作，需连接开 allowDangerous） | `{deleted: N}`。写操作，readonly 连接拒绝 |
 | `etcd watch <key>` | `--prefix`、`--rev N`、`--max-events N`（默认 10）、`--timeout <duration>`（本地 flag，默认 10s，遮蔽全局 `--timeout`） | 有界收集：凑满 max-events 或超时后一次性输出 events 数组 `[{type: "PUT"\|"DELETE", key, value, mod_revision}, ...]`（DELETE 事件无 value）；文本模式输出缩进 JSON（按 json 高亮），JSON envelope 的 data 即该数组 |
 
+`get`（含 `--bare`、`--keys-only`）的 JSON 输出和 `watch` 的所有输出中，合法 UTF-8 键值使用字符串，其他键值使用 `{"base64":"..."}` 对象，以便逐字节还原。空值是 `""`，`get --bare --json` 查询不存在的键时 `value` 为 `null`。`get --bare` 文本模式直接写出原始值并追加一个换行。
+
+`watch` 在同一批响应中因 `--max-events` 省略后续事件时设置 `meta.truncated: true`。同一事务的多个事件可能共享修订号，续读时需从最后一条事件的修订号开始并对已读事件去重。收集部分事件后收到服务端错误时，输出已收集的事件并返回非零退出码。
+
 ### 集群巡检
 
 均支持 `-c/--conn` 与全局 `--timeout`。`endpoint status`/`endpoint health` 支持 `--cluster`：先 MemberList 拿全集群 member 的 clientURLs 作为探测目标（替代配置的 endpoints）。
@@ -59,7 +63,7 @@ etcd connector 接入 etcd v3 API（仅 v3），驱动为 `go.etcd.io/etcd/clien
 
 | 命令 | 说明 | data 形状 |
 |---|---|---|
-| `etcd endpoint status` | 逐 endpoint 调 maintenance Status。失败行只填 endpoint + error（错误消息），其余列空 | columns `endpoint, id, version, db_size, is_leader, raft_term, raft_index, raft_applied_index, error` |
+| `etcd endpoint status` | 逐 endpoint 调 maintenance Status。成功时 error 列保留服务端报告的告警和健康问题。RPC 失败行只填 endpoint + error（错误消息），其余列空 | columns `endpoint, id, version, db_size, is_leader, raft_term, raft_index, raft_applied_index, error` |
 | `etcd endpoint health` | 照 etcdctl：goroutine 并行探测，每 endpoint 独立单点 client 发带超时的 `Get("health")`（clientv3 无独立 health RPC），无错或 permission denied 都算存活；存活后再查 AlarmList，有活跃告警（NOSPACE/CORRUPT）也判 unhealthy，error 形如 "Active Alarm(s): NOSPACE"；AlarmList 本身失败则 error 为 "Unable to fetch the alarm list"。按目标列表原顺序输出 | columns `endpoint, health, took_ms, error` |
 | `etcd member list` | 调 clientv3 MemberList（eager dial），失败走 classifyErr。member add/remove/update 不做 | columns `id, name, peer_urls, client_urls, is_learner`（urls 逗号拼接） |
 | `etcd alarm list` | AlarmList 列出活跃告警（NOSPACE/CORRUPT，NONE 不列）；无告警时输出空表 | columns `member_id, alarm` |

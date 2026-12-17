@@ -49,7 +49,8 @@ the hits.
 Text modes retain simple SELECT fields and AS aliases, including missing
 columns (NULL). _timestamp comes first. It and recognizable MIN/MAX of
 _timestamp show local time with microseconds and a UTC offset.
---json carries the raw search response.
+--json carries the full response. --limit caps text rows only.
+Partial responses set meta.truncated or warn on stderr in text mode.
 
 A disconnect before any response bytes triggers one retry within the
 original timeout. Errors report the connection, absolute time window,
@@ -92,7 +93,7 @@ retry reports these details on stderr.`,
 				},
 				// The effective command timeout doubles as the API's own
 				// timeout field (seconds).
-				"timeout": int(timeout.Seconds()),
+				"timeout": 1 + (timeout-1)/time.Second,
 			})
 			if err != nil {
 				return err
@@ -101,17 +102,7 @@ retry reports these details on stderr.`,
 			if err != nil {
 				return err
 			}
-			if cli.JSONMode(cmd) {
-				limit := cli.FlagLimit(cmd)
-				return cli.RenderResult(cmd, &output.Result{JSONData: resp.raw}, meta(name, start, limit > 0 && len(resp.Hits) > limit))
-			}
-			cols, rows := hitsToTable(resp.Hits, projection(sql))
-			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
-			return cli.RenderResult(cmd, &output.Result{
-				Columns:   cols,
-				Rows:      rows,
-				CellStyle: &output.CellStyle{NullText: "NULL"},
-			}, meta(name, start, truncated))
+			return resp.render(cmd, name, start, sql)
 		},
 	}
 	c.Flags().String("sql-file", "", "read the SQL from a file (- reads stdin); mutually exclusive with the sql argument")
@@ -138,7 +129,7 @@ func resolveSQL(cmd *cobra.Command, args []string) (string, error) {
 				"--sql-file - reads the SQL from stdin, but stdin is a terminal",
 				"pipe the SQL in, or pass a file path")
 		}
-		raw, err := io.ReadAll(os.Stdin)
+		raw, err := io.ReadAll(cmd.InOrStdin())
 		if err != nil {
 			return "", output.NewError(output.CodeGeneral,
 				"cannot read SQL from stdin: "+err.Error(), "")
@@ -190,9 +181,9 @@ func resolveTimeWindow(cmd *cobra.Command, now time.Time) (time.Time, time.Time,
 		}
 		end = t
 	}
-	if !startT.Before(end) {
+	if startT.UnixMicro() >= end.UnixMicro() {
 		return time.Time{}, time.Time{}, output.NewError(output.CodeConfigInvalid,
-			"start-time must be before end-time", "")
+			"start-time must be before end-time at microsecond precision", "")
 	}
 	return startT, end, nil
 }

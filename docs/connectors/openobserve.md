@@ -43,7 +43,7 @@ API 核对的权威来源：官方文档（存在若干与实际不符之处，�
 
 ### stream 组
 
-以下命令均支持 `-c/--conn` 与全局 `--timeout` / `--limit`。
+以下命令均支持 `-c/--conn` 与全局 `--timeout` / `--limit`。stream 与 query 组的 `--limit` 只限制文本行数，JSON 保留整页响应。查询响应含 `is_partial: true` 时，JSON 设置 `meta.truncated`，文本模式向 stderr 输出警告。
 
 | 命令 | 参数 / flag | 端点 | data 形状 |
 |---|---|---|---|
@@ -69,7 +69,7 @@ o2 query [<sql> | --sql-file <path|->] [--start-time T] [--end-time T]
 - `--start-time` / `--end-time` 对应 API 的 `start_time` / `end_time`（微秒），接受四种写法：Unix 微秒、RFC3339、负相对量（`-1h`、`-90m`，相对当前时刻）、`now`。
 - `--last` 为常用时间窗枚举快捷方式：`5m|15m|30m|1h|3h|6h|12h|24h|2d|7d`（对齐 O2 UI 相对时间档），与 `--start-time/--end-time` 互斥；缺省等效 `--last 1h`。
 - `--from`（默认 0）、`--size`（默认 100）与 API 字段同名同义。
-- 全局 `--timeout` 同时作为 HTTP 客户端超时与 API 的 `timeout` 字段（秒）。
+- 时间窗按微秒校验，起止时间折算到同一微秒会报错。HTTP 客户端按实际超时生效，API 的 `timeout` 字段向上取整到秒。
 - `_search` 实际还有 query 参数 `type` / `is_ui_histogram` / `is_multi_stream_search` / `validate`（HTML 文档漏写，以实例 Swagger `/api-doc/openapi.json` 为准），本期未使用。
 
 **渲染**：
@@ -78,6 +78,7 @@ o2 query [<sql> | --sql-file <path|->] [--start-time T] [--end-time T]
 - 文本模式（table/plain/tsv）将 `_timestamp` 固定在首列。直接选择的时间戳，以及可识别的 `MIN(_timestamp)`、`MAX(_timestamp)`（含 `AS last_seen` 等别名），按本地时区显示，保留六位微秒和 UTC 偏移，例如 `2026-01-02 15:04:05.123456 +08:00`。其余整数保留完整数值。
 - 简单字段和带 `AS` 别名的投影按选择顺序列出，即使每条 hit 都缺少该字段也保留表头。缺失字段和 JSON null 均显示为 `NULL`，空字符串显示为空白。通配符及其他表达式按 hits 中实际出现的字段补列。嵌套对象/数组显示为紧凑 JSON，行数受全局 `--limit` 限制。
 - 查询统计（took/total/scan_size）不进文本表格，保留在 JSON 原样响应中。
+- SQL 与 around 的文本表格均以 `NULL` 标示缺失字段和空值。单条命中有重名字段、命中不是对象或整批命中没有可展示列时，文本模式报 `QUERY_ERROR`，可用 `--json` 读取完整响应。values 保留大整数计数，复合值显示为紧凑 JSON。
 
 **错误透传**：服务端结构化错误体 `{code, message, hint?, suggestions?}`（如 20004 字段不存在、20005 函数未定义）映射为 `QUERY_ERROR`，`hint`/`suggestions` 拼入 envelope 的 `error.hint`，便于人与 AI 调用方自纠错。
 
@@ -109,7 +110,7 @@ o2 ingest logs <stream> [--file <path|->] [--format json|multi]
 摄入日志记录：`--format json` 走 `POST /api/{org}/{stream}/_json`（JSON 数组），`--format multi` 走 `_multi`（NDJSON，每行一个对象）。
 
 - **数据源优先级**：`--file <path>` / `--file -`（stdin）> 无 `--file` 时 stdin 非 TTY 自动读（管道/重定向直接可用）> stdin 是 TTY 时报 `MISSING_ARGUMENT`。
-- **客户端预检**：json 必须是合法 JSON 数组；multi 逐非空行必须是合法 JSON（失败报行号）。明显坏数据本地报 `CONFIG_INVALID`，不打到服务端。
+- **客户端预检**：输入必须是有效 UTF-8。json 接受非空对象数组，multi 的每个非空行必须是 JSON 对象。格式错误在发送前报 `CONFIG_INVALID`，非对象记录标明序号或行号。
 - **readonly 连接拒绝**（`READONLY_VIOLATION`）。
 - 响应 `{code, status:[{name, successful, failed, error}]}`：`--json` 原样；文本列 `stream, successful, failed, error`。**failed 合计 > 0 时退出码仍为 0**（完成的交换即报告），文本模式额外向 stderr 打一行警告。
 
@@ -135,7 +136,7 @@ o2 request <method> <path> [--file <path|->]
 
 | 命令 | 说明 |
 |---|---|
-| `o2 apidoc ls [--keyword k]` | 列出 spec 全部端点，表格 `method, path, summary`；`--keyword` 对 path/summary 做大小写不敏感过滤；`--json` 输出结构化条目数组 |
+| `o2 apidoc ls [--keyword k]` | 列出 spec 端点，表格 `method, path, summary`；`--keyword` 对 path/summary 做大小写不敏感过滤；`--json` 输出结构化条目数组。文本与 JSON 均按 `--limit` 限制条目数 |
 | `o2 apidoc show <path>` | 输出单个端点的 spec 片段（方法、参数、schema，JSON 原样）。path 支持三种写法：spec 原样（`/api/{org_id}/_search`）、参数名变体（`/api/{org}/_search`）、具体值（`/api/default/_search`）——按段匹配，spec 中的 `{param}` 段匹配任意具体段；多义时报错并列出候选。文本模式末尾附可直接执行的 `request` 调用示例（org 替换为连接的真实值，写方法附 `--file` 提示；`--json` 只含片段） |
 
 服务端无 spec 端点（旧版）时报 `QUERY_ERROR` 并附官方文档链接 hint。

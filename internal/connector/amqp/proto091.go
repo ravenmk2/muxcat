@@ -247,7 +247,7 @@ func normalize091(d amqp091.Delivery) *Delivery {
 	}
 }
 
-func (s *session091) Get(ctx context.Context, queue, mode string) (DeliveryContext, error) {
+func (s *session091) Get(_ context.Context, queue string) (DeliveryContext, error) {
 	d, ok, err := s.ch.Get(queue, false)
 	if err != nil {
 		return nil, classify091(err, s.password)
@@ -255,11 +255,7 @@ func (s *session091) Get(ctx context.Context, queue, mode string) (DeliveryConte
 	if !ok {
 		return nil, nil
 	}
-	dc := &delivery091{d: d, n: normalize091(d)}
-	if err := settle(ctx, dc, mode); err != nil {
-		return nil, err
-	}
-	return dc, nil
+	return &delivery091{d: d, n: normalize091(d)}, nil
 }
 
 // receiver091 consumes deliveries pushed by the broker.

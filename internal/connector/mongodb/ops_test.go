@@ -33,6 +33,7 @@ func TestIndexesCreateValidation(t *testing.T) {
 		{"mongodb", "indexes", "create", "c", `{}`},
 		{"mongodb", "indexes", "create", "c", `nope`},
 		{"mongodb", "indexes", "create", "c", `{"a":1}`, "--ttl", "-5"},
+		{"mongodb", "indexes", "create", "c", `{"a":1}`, "--ttl", "4294967296"},
 	} {
 		_, err := runMuxcat(t, extra...)
 		if e := output.ToError(err); err == nil || e.Code != output.CodeConfigInvalid {

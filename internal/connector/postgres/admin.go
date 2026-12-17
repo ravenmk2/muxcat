@@ -709,6 +709,7 @@ func newLocksCmd() *cobra.Command {
 					 FROM pg_locks l
 					 LEFT JOIN pg_stat_activity a ON a.pid = l.pid
 					 LEFT JOIN pg_class c ON c.oid = l.relation
+					   AND (l.database = 0 OR l.database = (SELECT oid FROM pg_database WHERE datname = current_database()))
 					 ORDER BY l.granted, l.pid, l.locktype`)
 				if err != nil {
 					return classifyErr(err, "query failed")

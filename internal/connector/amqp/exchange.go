@@ -175,7 +175,9 @@ object from a portable whitelist (message_id, correlation_id,
 content_type, content_encoding, reply_to, type, expiration,
 priority, timestamp, user_id, app_id — the last is 0.9.1-only and
 dropped with a warning on 1.0); unknown keys are rejected.
---headers k=v,... sets custom business headers (0.9.1 headers
+Use whole Unix seconds or RFC 3339 timestamps (whole seconds on 0.9.1,
+milliseconds on 1.0). AMQP 1.0 expiration accepts "1" to "4294967295" ms.
+--headers k=v,... sets unique custom business headers (0.9.1 headers
 table / 1.0 application-properties). --count repeats the message;
 a first-send failure aborts, a mid-loop failure reports the partial
 count.`,
@@ -211,7 +213,7 @@ count.`,
 			if err != nil {
 				return err
 			}
-			if err := validateProps(props); err != nil {
+			if err := validateWireProps(props, env.inst.protocol()); err != nil {
 				return err
 			}
 			if env.inst.protocol() == Protocol10 {

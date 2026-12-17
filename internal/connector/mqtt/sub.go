@@ -14,9 +14,6 @@ import (
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
-// payloadDisplayLimit truncates text payloads at 1KiB in non-JSON output.
-const payloadDisplayLimit = 1024
-
 func newSubCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "sub <topic-filter>",
@@ -25,7 +22,9 @@ func newSubCmd() *cobra.Command {
 to --count messages or stop at --timeout, and return one envelope.
 Text output truncates each payload at 1KiB; --json keeps full
 payloads (base64 for non-UTF-8 bodies); --file writes payloads to a
-directory (0600). Receiving no message before the timeout fails with
+directory (0600). Existing files are never overwritten. On a write
+failure the batch removes only its own new files. A refused subscription
+returns QUERY_ERROR. Receiving no message before the timeout fails with
 TIMEOUT (exit 3). A streaming --follow mode is not implemented.
 
 The session is clean-start with a random client id (overridable
@@ -93,7 +92,7 @@ the subscription window (plus retained messages).`,
 			rows := make([][]any, 0, len(collected))
 			jsonRows := make([]any, 0, len(collected))
 			for _, m := range collected {
-				rows = append(rows, []any{m.Topic, m.QoS, m.Retained, displayPayload(m.Payload)})
+				rows = append(rows, []any{m.Topic, m.QoS, m.Retained, output.PayloadPreview(m.Payload)})
 				jsonRows = append(jsonRows, messageData(m))
 			}
 			res := &output.Result{
@@ -119,7 +118,7 @@ the subscription window (plus retained messages).`,
 	c.Flags().Int("count", 1, "number of messages to collect (1-10000)")
 	c.Flags().Duration("timeout", 30*time.Second, "stop collecting after this long without enough messages")
 	c.Flags().Int("qos", 1, "subscription QoS level: 0 | 1 | 2")
-	c.Flags().String("file", "", "write payloads to this directory: <filter>-0.bin, <filter>-1.bin... (0600)")
+	c.Flags().String("file", "", "create new payload files in this directory: <filter>-0.bin, <filter>-1.bin... (0600)")
 	addClientIDFlag(c)
 	return c
 }
@@ -139,19 +138,6 @@ func messageData(m Message) map[string]any {
 		data["payload_encoding"] = "base64"
 	}
 	return data
-}
-
-// displayPayload truncates the display text at 1KiB with a marker;
-// non-UTF-8 bodies are reported by size.
-func displayPayload(payload []byte) string {
-	if !utf8.Valid(payload) {
-		return fmt.Sprintf("(binary, %d bytes, base64 in --json)", len(payload))
-	}
-	s := string(payload)
-	if len(s) > payloadDisplayLimit {
-		return fmt.Sprintf("%s... (truncated, %d bytes total)", s[:payloadDisplayLimit], len(s))
-	}
-	return s
 }
 
 // writePayloads writes message payloads into a directory, one file per
@@ -179,7 +165,7 @@ func writePayloads(dir, filter string, msgs []Message) ([]string, error) {
 	}
 	for i, m := range msgs {
 		target := fmt.Sprintf("%s%c%s-%d.bin", dir, os.PathSeparator, safe, i)
-		if err := os.WriteFile(target, m.Payload, 0o600); err != nil {
+		if err := output.WriteNewFile(target, m.Payload); err != nil {
 			return fail(output.NewError(output.CodeGeneral,
 				"cannot write "+target+": "+err.Error(), ""))
 		}

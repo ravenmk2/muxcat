@@ -381,7 +381,7 @@ func newEmqxServer(t *testing.T) *emqxServer {
 			items = append(items, map[string]any{
 				"topic": m["topic"], "msgid": m["msgid"],
 				"from_clientid": m["from_clientid"], "from_username": m["from_username"],
-				"publish_at": m["publish_at"],
+				"publish_at": m["publish_at"], "qos": m["qos"],
 			})
 		}
 		s.mu.Unlock()
@@ -583,6 +583,11 @@ func TestPaginationTruncated(t *testing.T) {
 	if rows := rowsOf(t, env); len(rows) != 120 {
 		t.Fatalf("client ls --limit 120 rows = %d, want 120", len(rows))
 	}
+	for i, row := range rowsOf(t, env) {
+		if row.([]any)[0] != fmt.Sprintf("c-%d", i) {
+			t.Fatalf("wrong client at position %d", i)
+		}
+	}
 	metaMap := env["meta"].(map[string]any)
 	if metaMap["truncated"] != true {
 		t.Fatalf("meta.truncated = %v, want true", metaMap["truncated"])
@@ -664,7 +669,7 @@ func TestRetainedShowTruncation(t *testing.T) {
 	// EMQX returns payloads base64-encoded.
 	s.retained["dev/cfg"] = map[string]any{
 		"topic": "dev/cfg", "msgid": "0001", "qos": 0, "retain": true,
-		"payload": base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", 5000))), "from_clientid": "c-0",
+		"payload": base64.StdEncoding.EncodeToString([]byte(strings.Repeat("猫", 2000))), "from_clientid": "c-0",
 		"from_username": "sensor", "publish_at": "2024-01-01T00:00:00Z",
 	}
 	s.retained["dev/text"] = map[string]any{
@@ -677,13 +682,31 @@ func TestRetainedShowTruncation(t *testing.T) {
 	env := runJSON(t, "emqx", "retained", "show", "dev/cfg")
 	data := env["data"].(map[string]any)
 	payload, _ := data["payload"].(string)
-	if len(payload) != retainedPayloadMax {
-		t.Fatalf("payload length = %d, want %d", len(payload), retainedPayloadMax)
+	if payload != strings.Repeat("猫", 2000) || data["payload_encoding"] != "plain" {
+		t.Fatal("JSON lost part of the retained message")
 	}
-	if data["payload_truncated"] != true {
-		t.Fatalf("payload_truncated = %v", data["payload_truncated"])
+	out, err := runMuxcat(t, "emqx", "retained", "show", "dev/cfg", "--output", "plain")
+	if err != nil || !strings.Contains(out, "payload_truncated: true") || !strings.Contains(out, strings.Repeat("猫", 1365)+"\n") {
+		t.Fatal("text preview cut through a character")
 	}
-
+	binary := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{255}, 5000))
+	s.mu.Lock()
+	s.retained["dev/bin"] = map[string]any{"topic": "dev/bin", "qos": 2, "payload": binary}
+	s.mu.Unlock()
+	env = runJSON(t, "emqx", "retained", "show", "dev/bin")
+	data = env["data"].(map[string]any)
+	if data["payload"] != binary || data["payload_encoding"] != "base64" {
+		t.Fatal("binary retained payload changed")
+	}
+	found := false
+	for _, row := range rowsOf(t, runJSON(t, "emqx", "retained", "ls")) {
+		if cells := row.([]any); cells[0] == "dev/bin" && cells[5] == float64(2) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("missing retained QoS")
+	}
 	// A UTF-8 payload is decoded from base64 for display.
 	env = runJSON(t, "emqx", "retained", "show", "dev/text")
 	data = env["data"].(map[string]any)
@@ -813,5 +836,47 @@ func TestSchemaValidation(t *testing.T) {
 	noURL := []byte(`{"version":1,"instances":{"local":{}}}`)
 	if err := schema.Validate(FileName, noURL); err == nil {
 		t.Fatal("config with url-less instance accepted")
+	}
+}
+
+func TestCountOnlyPagesAndSparseFields(t *testing.T) {
+	setupEnv(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v5/banned":
+			if r.URL.Query().Get("page") == "1" {
+				_, _ = fmt.Fprint(w, `{"data":[{"who":"one","until":1893456000}],"meta":{"count":2}}`)
+			} else {
+				_, _ = fmt.Fprint(w, `{"data":[{"who":"two"}],"meta":{"count":2}}`)
+			}
+		case "/api/v5/nodes":
+			_, _ = fmt.Fprint(w, `[{"node":"example","uptime":1234,"connections":18446744073709551615}]`)
+		default:
+			_, _ = fmt.Fprint(w, `{"data":[],"meta":{"hasnext":true}}`)
+		}
+	}))
+	defer server.Close()
+	if _, err := runMuxcat(t, "emqx", "conn", "add", "demo", "--skip-test", "--url", server.URL, "--api-key", testAPIKey, "--api-secret", testAPISecret, "--set-default"); err != nil {
+		t.Fatal(err)
+	}
+	rows := rowsOf(t, runJSON(t, "emqx", "banned", "ls", "--limit", "0"))
+	if len(rows) != 2 || rows[0].([]any)[5] != float64(1893456000) || rows[1].([]any)[1] != "two" {
+		t.Fatalf("banned rows: %v", rows)
+	}
+	if out, err := runMuxcat(t, "emqx", "node", "ls", "--output", "tsv"); err != nil || !strings.Contains(out, "1.234s\t18446744073709551615\t\n") {
+		t.Fatalf("node: %q %v", out, err)
+	}
+	if _, err := runMuxcat(t, "emqx", "client", "ls", "--limit", "0"); err == nil {
+		t.Fatal("accepted empty page with hasnext")
+	}
+}
+
+func TestExplicitEmptyPayload(t *testing.T) {
+	setupEnv(t)
+	s := newEmqxServer(t)
+	s.addConn(t, "local", "--api-key", testAPIKey, "--api-secret", testAPISecret)
+	runJSON(t, "emqx", "pub", "dev/topic", "--payload", "", "--retain")
+	if _, err := runMuxcat(t, "emqx", "pub", "dev/topic", "--payload", "", "--file", "-"); err == nil {
+		t.Fatal("accepted multiple payload sources")
 	}
 }

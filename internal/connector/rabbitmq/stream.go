@@ -89,7 +89,7 @@ func newStreamLsCmd() *cobra.Command {
 				}
 				rows = append(rows, []any{
 					str(q["name"]), str(q["vhost"]), str(q["state"]),
-					numOf(q["messages"]), numOf(q["consumers"]),
+					q["messages"], q["consumers"],
 					megaBytes(q["memory"]), superStreamOf(str(q["name"])),
 				})
 			}
@@ -168,9 +168,9 @@ func newStreamPublisherCmd() *cobra.Command {
 		[]string{"stream", "reference", "id", "connection", "published", "confirmed", "errored"},
 		func(m map[string]any) []any {
 			return []any{
-				str(m["stream"]), str(m["reference"]), numOf(m["publisher_id"]),
+				str(m["stream"]), str(m["reference"]), m["publisher_id"],
 				str(obj(m["connection_details"])["name"]),
-				numOf(m["messages_published"]), numOf(m["messages_confirmed"]), numOf(m["messages_errored"]),
+				m["messages_published"], m["messages_confirmed"], m["messages_errored"],
 			}
 		}))
 	return c
@@ -189,8 +189,8 @@ func newStreamConsumerCmd() *cobra.Command {
 		[]string{"stream", "subscription_id", "connection", "credits"},
 		func(m map[string]any) []any {
 			return []any{
-				str(m["stream"]), numOf(m["subscription_id"]),
-				str(obj(m["connection_details"])["name"]), numOf(m["credits"]),
+				str(m["stream"]), m["subscription_id"],
+				str(obj(m["connection_details"])["name"]), m["credits"],
 			}
 		}))
 	return c

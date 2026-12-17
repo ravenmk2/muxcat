@@ -57,8 +57,8 @@ func newAlarmLsCmd() *cobra.Command {
 					strOf(a, "name"),
 					strOf(a, "node"),
 					strOf(a, "message"),
-					strOf(a, "activate_at"),
-					strOf(a, "deactivate_at"),
+					a["activate_at"],
+					a["deactivate_at"],
 				})
 			}
 			return cli.RenderResult(cmd, &output.Result{

@@ -2,11 +2,14 @@ package jenkins
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
+	"io"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -91,7 +94,7 @@ func newBuildLsCmd() *cobra.Command {
 func newBuildShowCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "show <job> <n|alias>",
-		Short: "Show one build's details (GET /job/.../{n}/api/json)",
+		Short: "Show build details, including changes from all Pipeline checkouts",
 		Args:  cli.ExactArgs(2, "<job> <n|alias>", "job", "n|alias"),
 		Example: `  muxcat jenkins build show my-job 42
   muxcat jenkins build show my-job last
@@ -133,7 +136,7 @@ func newBuildShowCmd() *cobra.Command {
 				"parameters":   params,
 				"causes":       causes,
 				"artifacts":    artifacts(m["artifacts"]),
-				"changes":      changeSet(m["changeSet"]),
+				"changes":      buildChanges(m),
 			}
 			return cli.RenderResult(cmd, &output.Result{
 				Value:    textValue(value),
@@ -148,11 +151,11 @@ func newBuildShowCmd() *cobra.Command {
 // password-typed values can be masked.
 const buildShowTree = "number,displayName,description,result,building,timestamp,duration,url," +
 	"actions[parameters[name,value,_class],causes[shortDescription]]," +
-	"artifacts[fileName,relativePath,size],changeSet[items[msg,author[fullName]]]"
+	"artifacts[fileName,relativePath,size],changeSet[items[msg,author[fullName]]],changeSets[items[msg,author[fullName]]]"
 
 // sensitiveParamRe matches build parameter names that typically carry
 // credentials; their values are masked as *** in output.
-var sensitiveParamRe = regexp.MustCompile(`(?i)password|secret|token|key`)
+var sensitiveParamRe = regexp.MustCompile(`(?i)password|secret|token|key|credential`)
 
 // buildActions extracts build parameters and causes from the actions list.
 // Parameter values that look like credentials (by name or by parameter
@@ -176,7 +179,7 @@ func buildActions(v any) ([]map[string]any, []string) {
 				pname := str(pm["name"])
 				val := valueString(pm["value"])
 				if val != "" && (sensitiveParamRe.MatchString(pname) ||
-					strings.Contains(strings.ToLower(str(pm["_class"])), "password")) {
+					sensitiveParamRe.MatchString(str(pm["_class"]))) {
 					val = "***"
 				}
 				params = append(params, map[string]any{"name": pname, "value": val})
@@ -207,6 +210,19 @@ func artifacts(v any) []map[string]any {
 		}
 	}
 	return out
+}
+
+// Pipeline builds may have a separate change set for each checkout.
+func buildChanges(build map[string]any) []string {
+	sets, _ := build["changeSets"].([]any)
+	var changes []string
+	for _, set := range sets {
+		changes = append(changes, changeSet(set)...)
+	}
+	if len(changes) == 0 {
+		return changeSet(build["changeSet"])
+	}
+	return changes
 }
 
 // changeSet summarizes the changelog as "author: message" entries.
@@ -248,13 +264,14 @@ chunks as the build produces them, until the build's log is complete
 (--wait-timeout bounds the follow). Output model: text modes stream
 chunks to stdout as they arrive; --json cannot stream, so it collects
 everything and emits a single envelope with the complete log at the
-end.`,
+end. JSON keeps the log free of display markers. Binary logs carry
+log_encoding=base64. Follow pins a build alias to its initial number.
+Failed follow requests include collected data in the error envelope.`,
 		Args: cli.ExactArgs(2, "<job> <n|alias>", "job", "n|alias"),
 		Example: `  muxcat jenkins build log my-job last
   muxcat jenkins build log my-job 42 --limit 500
   muxcat jenkins build log my-job last --full
-  muxcat jenkins build log my-job last --follow
-  muxcat jenkins build log my-job last --json`,
+  muxcat jenkins build log my-job last --follow`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			name, _, cl, _, err := openForCmd(cmd)
@@ -266,91 +283,78 @@ end.`,
 				return err
 			}
 			path := jobPath(args[0])
-			text, size, more, err := fetchLog(cmd.Context(), cl, path, ref, 0)
+			follow := cli.FlagBool(cmd, "follow")
+			ctx := cmd.Context()
+			if follow {
+				wt, err := waitTimeout(cmd)
+				if err != nil {
+					return err
+				}
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, wt)
+				defer cancel()
+				if strings.HasSuffix(ref, "Build") {
+					// Pin the alias so a new build cannot redirect later polls.
+					resp, err := cl.do(ctx, "GET", path+"/"+ref+"/api/json?tree=number", nil)
+					if err != nil {
+						return err
+					}
+					raw, err := decodeBody(resp.body)
+					if err != nil {
+						return err
+					}
+					ref, err = buildRef(numStr(buildNumber(raw)))
+					if err != nil {
+						return output.NewError(output.CodeQueryError, "cannot resolve Jenkins build number", "")
+					}
+				}
+			}
+			text, size, more, err := fetchLog(ctx, cl, path, ref, 0)
 			if err != nil {
 				return err
 			}
 
+			jsonMode := cli.JSONMode(cmd)
 			tail := defaultLogTail
 			if cmd.Flags().Changed("limit") {
 				tail = cli.FlagLimit(cmd)
 			}
-			full := cli.FlagBool(cmd, "full") || tail <= 0
-			out, shown, truncated := text, 0, false
-			if !full {
-				out, shown = tailLines(text, tail)
-				truncated = shown < lineCount(text)
+			truncated := false
+			if !cli.FlagBool(cmd, "full") && tail > 0 && (!follow || !jsonMode) {
+				text, truncated = tailLines(text, tail)
 			}
-			if truncated {
-				out = fmt.Sprintf("... (showing last %d lines, --full for all)\n%s", shown, out)
-			}
-			if !cli.FlagBool(cmd, "follow") {
-				return cli.RenderResult(cmd, &output.Result{
-					Value: out,
-					JSONData: map[string]any{
-						"job":       args[0],
-						"build":     args[1],
-						"size":      size,
-						"truncated": truncated,
-						"log":       out,
-					},
-				}, meta(name, start, truncated))
-			}
-
-			// --follow: text modes stream increments to stdout as they
-			// arrive; --json cannot stream, so the increments are
-			// collected and a single envelope with the complete log is
-			// emitted at the end.
-			wt, err := waitTimeout(cmd)
-			if err != nil {
-				return err
-			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), wt)
-			defer cancel()
-			jsonMode := cli.JSONMode(cmd)
 			w := cmd.OutOrStdout()
 			if !jsonMode {
-				_, _ = fmt.Fprintln(w, out)
-			}
-			var whole strings.Builder
-			if jsonMode {
-				whole.WriteString(text)
-			}
-			offset := size
-			for more {
-				if err := sleepCtx(ctx, logPollInterval); err != nil {
-					return waitCtxErr(ctx)
+				if truncated {
+					if _, err := fmt.Fprintf(w, "... (showing last %d lines, --full for all)\n", tail); err != nil {
+						return err
+					}
 				}
-				chunk, newSize, m, err := fetchLog(ctx, cl, path, ref, offset)
-				if werr := waitCtxErr(ctx); werr != nil {
-					return werr
-				}
-				if err != nil {
+				if _, err := io.WriteString(w, text); err != nil {
 					return err
 				}
-				if newSize > offset {
-					offset = newSize
-				}
+			}
+			if follow && more {
+				var whole strings.Builder
 				if jsonMode {
-					whole.WriteString(chunk)
-				} else if chunk != "" {
-					_, _ = fmt.Fprint(w, chunk)
+					whole.WriteString(text)
+					w = &whole
 				}
-				more = m
+				size, err = followLog(ctx, cl, path, ref, size, w)
+				if jsonMode {
+					text = whole.String()
+				}
+				if err != nil {
+					if jsonMode {
+						return cli.RenderPartial(cmd, logResult(args, text, size, true), meta(name, start, true), err)
+					}
+					return err
+				}
 			}
 			if !jsonMode {
 				return nil
 			}
-			return cli.RenderResult(cmd, &output.Result{
-				Value: whole.String(),
-				JSONData: map[string]any{
-					"job":       args[0],
-					"build":     args[1],
-					"size":      offset,
-					"truncated": false,
-					"log":       whole.String(),
-				},
-			}, meta(name, start, false))
+			return cli.RenderResult(cmd, logResult(args, text, size, truncated), meta(name, start, truncated))
 		},
 	}
 	c.Flags().Bool("full", false, "print the whole log instead of the tail")
@@ -369,28 +373,64 @@ func fetchLog(ctx context.Context, cl *client, path, ref string, startOffset int
 	if err != nil {
 		return "", 0, false, err
 	}
-	if s := resp.headers["X-Text-Size"]; s != "" {
-		size, _ = strconv.ParseInt(s, 10, 64)
+	size = startOffset
+	if s := resp.headers["X-Text-Size"]; s != "" || len(resp.body) > 0 {
+		size, err = strconv.ParseInt(s, 10, 64)
+		if err != nil || size < startOffset || (size == startOffset && len(resp.body) != 0) {
+			return "", 0, false, output.NewError(output.CodeQueryError, "invalid Jenkins log offset", "check X-Text-Size or retry with a fixed build number")
+		}
 	}
-	more = resp.headers["X-More-Data"] == "true"
+	if flag := resp.headers["X-More-Data"]; flag != "" {
+		more, err = strconv.ParseBool(flag)
+		if err != nil {
+			return "", 0, false, output.NewError(output.CodeQueryError, "invalid Jenkins X-More-Data header", "")
+		}
+	}
 	return string(resp.body), size, more, nil
 }
 
-// tailLines keeps the last n lines of s.
-func tailLines(s string, n int) (string, int) {
-	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
-	if len(lines) <= n {
-		return s, len(lines)
+func followLog(ctx context.Context, cl *client, path, ref string, offset int64, w io.Writer) (int64, error) {
+	for {
+		if err := sleepCtx(ctx, logPollInterval); err != nil {
+			return offset, waitCtxErr(ctx)
+		}
+		chunk, next, more, err := fetchLog(ctx, cl, path, ref, offset)
+		if err != nil {
+			if werr := waitCtxErr(ctx); werr != nil {
+				return offset, werr
+			}
+			return offset, err
+		}
+		if _, err := io.WriteString(w, chunk); err != nil {
+			return offset, err
+		}
+		offset = next
+		if !more {
+			return offset, nil
+		}
 	}
-	return strings.Join(lines[len(lines)-n:], "\n"), n
 }
 
-// lineCount counts the lines of s.
-func lineCount(s string) int {
-	if s == "" {
-		return 0
+func logResult(args []string, log string, size int64, truncated bool) *output.Result {
+	data := map[string]any{"job": args[0], "build": args[1], "size": size, "truncated": truncated, "log": log}
+	if !utf8.ValidString(log) {
+		data["log"] = base64.StdEncoding.EncodeToString([]byte(log))
+		data["log_encoding"] = "base64"
 	}
-	return strings.Count(strings.TrimRight(s, "\n"), "\n") + 1
+	return &output.Result{JSONData: data}
+}
+
+// tailLines counts a final terminator as part of the last line and keeps
+// the original line endings, including consecutive empty lines.
+func tailLines(s string, n int) (string, bool) {
+	end := len(strings.TrimSuffix(s, "\n"))
+	for i := 0; i < n; i++ {
+		end = strings.LastIndexByte(s[:end], '\n')
+		if end < 0 {
+			return s, false
+		}
+	}
+	return s[end+1:], true
 }
 
 func newBuildStopCmd() *cobra.Command {

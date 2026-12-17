@@ -15,10 +15,6 @@ import (
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
-// payloadDisplayLimit caps how much of a message payload is rendered in
-// text mode; JSONData keeps the raw (possibly base64) payload.
-const payloadDisplayLimit = 1024
-
 func newQueueCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "queue",
@@ -212,7 +208,10 @@ release) — non-destructive and allowed on readonly connections.
 are destructive and refused on readonly connections. Text output
 truncates the payload at 1KiB; --json keeps the full payload
 (base64 for non-UTF-8 bodies); --file writes the payload to disk
-(0600).`,
+(0600, new file only). Destructive settlement follows file writes
+or text output. JSON is encoded before settlement and sent afterwards.
+A broken JSON output pipe can lose an acknowledged message. AMQP 1.0
+supports Data sections and string or binary Value bodies.`,
 		Args: cli.ExactArgs(1, "<name>", "name"),
 		Example: `  muxcat amqp queue get my-queue
   muxcat amqp queue get my-queue --ackmode ack
@@ -234,7 +233,7 @@ truncates the payload at 1KiB; --json keeps the full payload
 				return err
 			}
 			defer env.close()
-			dc, err := env.session.Get(env.ctx, args[0], ackmode)
+			dc, err := env.session.Get(env.ctx, args[0])
 			if err != nil {
 				return err
 			}
@@ -248,11 +247,11 @@ truncates the payload at 1KiB; --json keeps the full payload
 			data := messageData(msg)
 			res := &output.Result{
 				Columns:  []string{"exchange", "routing_key", "redelivered", "payload"},
-				Rows:     [][]any{{msg.Exchange, msg.RoutingKey, msg.Redelivered, displayPayload(msg.Payload)}},
+				Rows:     [][]any{{msg.Exchange, msg.RoutingKey, msg.Redelivered, output.PayloadPreview(msg.Payload)}},
 				JSONData: data,
 			}
 			if file := cli.FlagString(cmd, "file"); file != "" {
-				if err := os.WriteFile(file, msg.Payload, 0o600); err != nil {
+				if err := output.WriteNewFile(file, msg.Payload); err != nil {
 					return output.NewError(output.CodeGeneral,
 						"cannot write "+file+": "+err.Error(), "")
 				}
@@ -263,7 +262,7 @@ truncates the payload at 1KiB; --json keeps the full payload
 				res.Columns = nil
 				res.Message = fmt.Sprintf("wrote %d bytes to %s", len(msg.Payload), file)
 			}
-			return cli.RenderResult(cmd, res, meta(env.name, start, false))
+			return renderDeliveries(cmd, res, meta(env.name, start, false), []DeliveryContext{dc}, ackmode)
 		},
 	}
 	addVhostFlag(c)
@@ -284,7 +283,7 @@ func settle(ctx context.Context, dc DeliveryContext, mode string) error {
 		err = dc.Requeue(ctx)
 	}
 	if err != nil {
-		return output.NewError(output.CodeQueryError, "failed to settle message ("+mode+"): "+err.Error(), "")
+		return output.NewError(output.CodeQueryError, "failed to settle message ("+mode+")", "")
 	}
 	return nil
 }
@@ -307,19 +306,6 @@ func messageData(m *Delivery) map[string]any {
 		data["properties"] = m.Properties
 	}
 	return data
-}
-
-// displayPayload truncates the display text at 1KiB with a marker;
-// non-UTF-8 bodies are reported by size.
-func displayPayload(payload []byte) string {
-	if !utf8.Valid(payload) {
-		return fmt.Sprintf("(binary, %d bytes, base64 in --json)", len(payload))
-	}
-	s := string(payload)
-	if len(s) > payloadDisplayLimit {
-		return fmt.Sprintf("%s... (truncated, %d bytes total)", s[:payloadDisplayLimit], len(s))
-	}
-	return s
 }
 
 // writePayloads writes message payloads into a directory, one file per
@@ -347,7 +333,7 @@ func writePayloads(dir, queue string, msgs []*Delivery) ([]string, error) {
 	}
 	for i, m := range msgs {
 		target := fmt.Sprintf("%s%c%s-%d.bin", dir, os.PathSeparator, safe, i)
-		if err := os.WriteFile(target, m.Payload, 0o600); err != nil {
+		if err := output.WriteNewFile(target, m.Payload); err != nil {
 			return fail(output.NewError(output.CodeGeneral,
 				"cannot write "+target+": "+err.Error(), ""))
 		}

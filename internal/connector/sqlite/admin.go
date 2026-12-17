@@ -109,8 +109,11 @@ presence. File metrics are omitted for :memory: connections.`,
 func newDescribeCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "describe <table>",
-		Short: "Show column definitions of a table or view (PRAGMA table_info)",
-		Args:  cli.ExactArgs(1, "<table>", "table"),
+		Short: "Show all columns, including generated and hidden columns (PRAGMA table_xinfo)",
+		Long: `Show column definitions of a table or view. The hidden field is
+0 for normal columns, 1 for hidden virtual table columns, 2 for virtual
+generated columns and 3 for stored generated columns.`,
+		Args: cli.ExactArgs(1, "<table>", "table"),
 		Example: `  muxcat sqlite describe users
   muxcat sqlite describe users --json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -118,7 +121,7 @@ func newDescribeCmd() *cobra.Command {
 				var exists int
 				if err := db.QueryRowContext(ctx,
 					`SELECT count(*) FROM sqlite_master
-					 WHERE type IN ('table','view') AND name = ?`, args[0]).Scan(&exists); err != nil {
+					 WHERE type IN ('table','view') AND name = ? COLLATE NOCASE`, args[0]).Scan(&exists); err != nil {
 					return classifyErr(err, "query failed")
 				}
 				if exists == 0 {
@@ -126,30 +129,30 @@ func newDescribeCmd() *cobra.Command {
 						"table or view not found: "+args[0], "list objects with muxcat sqlite tables")
 				}
 				rs, err := db.QueryContext(ctx,
-					`SELECT cid, name, type, "notnull", dflt_value, pk FROM pragma_table_info(?)`, args[0])
+					`SELECT cid, name, type, "notnull", dflt_value, pk, hidden FROM pragma_table_xinfo(?) ORDER BY cid`, args[0])
 				if err != nil {
 					return classifyErr(err, "query failed")
 				}
 				defer func() { _ = rs.Close() }()
 				rows := make([][]any, 0)
 				for rs.Next() {
-					var cid, notnull, pk int64
+					var cid, notnull, pk, hidden int64
 					var colName, colType string
 					var dflt sql.NullString
-					if err := rs.Scan(&cid, &colName, &colType, &notnull, &dflt, &pk); err != nil {
+					if err := rs.Scan(&cid, &colName, &colType, &notnull, &dflt, &pk, &hidden); err != nil {
 						return classifyErr(err, "failed to read results")
 					}
 					var dfltVal any
 					if dflt.Valid {
 						dfltVal = dflt.String
 					}
-					rows = append(rows, []any{cid, colName, colType, notnull, dfltVal, pk})
+					rows = append(rows, []any{cid, colName, colType, notnull, dfltVal, pk, hidden})
 				}
 				if err := rs.Err(); err != nil {
 					return classifyErr(err, "failed to read results")
 				}
 				return cli.RenderResult(cmd, &output.Result{
-					Columns: []string{"cid", "name", "type", "notnull", "default", "pk"},
+					Columns: []string{"cid", "name", "type", "notnull", "default", "pk", "hidden"},
 					Rows:    rows,
 				}, meta(name, start, false))
 			})

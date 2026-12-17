@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"math"
 	"strings"
 	"time"
 
@@ -16,7 +18,7 @@ import (
 
 // jobLsTree limits the job listing response to the fields the table needs;
 // Jenkins answers api/json with every detail otherwise.
-const jobLsTree = "jobs[name,fullName,url,color,buildable,lastBuild[number,result,timestamp]]"
+const jobLsTree = "jobs[name,fullName,url,color,buildable,lastBuild[number,result,timestamp,building]]"
 
 // maxFolderDepth bounds folder recursion in job ls so pathological nesting
 // (or a cyclic folder structure) cannot spin forever.
@@ -49,7 +51,10 @@ func newJobLsCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "ls",
 		Short: "List jobs, recursing into folders (GET /api/json)",
-		Args:  cobra.NoArgs,
+		Long: `List Jenkins jobs recursively to ten folder levels. JSON keeps
+the entry response in jobs and adds listing with the same class filter
+and row limit as the table. A depth or row cap sets meta.truncated.`,
+		Args: cobra.NoArgs,
 		Example: `  muxcat jenkins job ls
   muxcat jenkins job ls --folder team/backend
   muxcat jenkins job ls --class workflow-job
@@ -60,23 +65,19 @@ func newJobLsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			entry := ""
-			if folder := cli.FlagString(cmd, "folder"); folder != "" {
-				entry = jobPath(folder)
-			}
-			raw, rows, err := listJobs(cmd.Context(), cl, entry, 0)
+			list := jobListing{class: cli.FlagString(cmd, "class"), limit: cli.FlagLimit(cmd), jobs: []map[string]any{}}
+			raw, err := list.fetch(cmd.Context(), cl, strings.Trim(cli.FlagString(cmd, "folder"), "/"), 0)
 			if err != nil {
 				return err
 			}
-			if class := cli.FlagString(cmd, "class"); class != "" {
-				rows = filterByClass(rows, class)
+			raw["listing"] = list.jobs
+			rows := make([][]any, 0, len(list.jobs))
+			for _, j := range list.jobs {
+				rows = append(rows, []any{j["fullName"], simpleClass(str(j["_class"])), colorStatus(str(j["color"])), lastBuild(j["lastBuild"])})
 			}
-			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
-				Columns:  []string{"full_name", "class", "status", "last_build"},
-				Rows:     rows,
-				JSONData: raw,
-			}, meta(name, start, truncated))
+				Columns: []string{"full_name", "class", "status", "last_build"}, Rows: rows, JSONData: raw,
+			}, meta(name, start, list.truncated))
 		},
 	}
 	c.Flags().String("folder", "", "start the listing from this folder (full name, e.g. team/backend)")
@@ -84,55 +85,69 @@ func newJobLsCmd() *cobra.Command {
 	return c
 }
 
-// filterByClass keeps only rows whose class cell matches, case-insensitively.
-// It filters display rows only: folder recursion in listJobs is unaffected,
-// so jobs inside filtered-out folders still show up.
-func filterByClass(rows [][]any, class string) [][]any {
-	out := make([][]any, 0, len(rows))
-	for _, r := range rows {
-		if len(r) > 1 {
-			if s, ok := r[1].(string); ok && strings.EqualFold(s, class) {
-				out = append(out, r)
-			}
-		}
-	}
-	return out
+type jobListing struct {
+	class     string
+	limit     int
+	jobs      []map[string]any
+	truncated bool
 }
 
-// listJobs fetches the jobs at prefix ("" for the root, otherwise a
-// jobPath form) and recurses into folders. It returns the raw root
-// response for --json passthrough plus the flattened table rows.
-func listJobs(ctx context.Context, cl *client, prefix string, depth int) (any, [][]any, error) {
+// Keep the entry response for existing JSON consumers. Flatten descendants
+// using their full name before applying the display limit and class filter.
+func (list *jobListing) fetch(ctx context.Context, cl *client, folder string, depth int) (map[string]any, error) {
+	prefix := ""
+	if folder != "" {
+		prefix = jobPath(folder)
+	}
 	resp, err := cl.do(ctx, "GET", prefix+"/api/json?tree="+jobLsTree, nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	raw, err := decodeBody(resp.body)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	var rows [][]any
 	m, _ := raw.(map[string]any)
-	jobs, _ := m["jobs"].([]any)
+	jobs, ok := m["jobs"].([]any)
+	if !ok {
+		return nil, output.NewError(output.CodeQueryError, "missing Jenkins jobs array", "check the folder or job type")
+	}
 	for _, item := range jobs {
-		j, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		class, _ := j["_class"].(string)
-		fullName, _ := j["fullName"].(string)
-		rows = append(rows, []any{fullName, simpleClass(class), colorStatus(str(j["color"])), lastBuild(j["lastBuild"])})
-		// Folders (and multibranch projects, which nest branch jobs) are
-		// recursed into by full name.
-		if depth < maxFolderDepth && isFolder(class) {
-			_, sub, err := listJobs(ctx, cl, jobPath(fullName), depth+1)
-			if err != nil {
-				return nil, nil, err
+		j, _ := item.(map[string]any)
+		class := str(j["_class"])
+		fullName := str(j["fullName"])
+		if fullName == "" {
+			fullName = str(j["name"])
+			if fullName == "" {
+				return nil, output.NewError(output.CodeQueryError, "Jenkins job has no name", "")
 			}
-			rows = append(rows, sub...)
+			if folder != "" {
+				fullName = folder + "/" + fullName
+			}
+			j = maps.Clone(j)
+			j["fullName"] = fullName
+		}
+		if list.class == "" || strings.EqualFold(list.class, simpleClass(class)) {
+			if list.limit > 0 && len(list.jobs) >= list.limit {
+				list.truncated = true
+				return m, nil
+			}
+			list.jobs = append(list.jobs, j)
+		}
+		if isFolder(class) {
+			if depth >= maxFolderDepth {
+				list.truncated = true
+				continue
+			}
+			if _, err := list.fetch(ctx, cl, fullName, depth+1); err != nil {
+				return nil, err
+			}
+			if list.truncated && list.limit > 0 && len(list.jobs) >= list.limit {
+				return m, nil
+			}
 		}
 	}
-	return raw, rows, nil
+	return m, nil
 }
 
 // isFolder reports whether a job _class nests other jobs.
@@ -194,8 +209,10 @@ func lastBuild(v any) string {
 		return ""
 	}
 	res := str(b["result"])
-	if res == "" {
+	if building, known := b["building"].(bool); building || (!known && res == "") {
 		res = "BUILDING"
+	} else if res == "" {
+		return "#" + num
 	}
 	return "#" + num + " " + res
 }
@@ -203,7 +220,7 @@ func lastBuild(v any) string {
 func newJobShowCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "show <job>",
-		Short: "Show a job's details and parameter definitions (GET /job/.../api/json)",
+		Short: "Show job details and parameter definitions with sensitive defaults masked",
 		Args:  cli.ExactArgs(1, "<job>", "job"),
 		Example: `  muxcat jenkins job show my-job
   muxcat jenkins job show team/backend/deploy --json`,
@@ -248,9 +265,9 @@ func newJobShowCmd() *cobra.Command {
 
 // jobShowTree fetches the job detail plus its parameter definitions.
 const jobShowTree = "displayName,fullName,description,url,buildable,color,concurrentBuild," +
-	"healthReport[description,score],lastBuild[number,result,timestamp]," +
+	"healthReport[description,score],lastBuild[number,result,timestamp,building]," +
 	"lastSuccessfulBuild[number],lastFailedBuild[number]," +
-	"property[parameterDefinitions[name,type,defaultParameterValue[value],description]]"
+	"property[parameterDefinitions[name,type,_class,defaultParameterValue[value],description]]"
 
 func newJobBuildCmd() *cobra.Command {
 	c := &cobra.Command{
@@ -465,7 +482,7 @@ func paramDefs(v any) []map[string]any {
 			if dpv, ok := def["defaultParameterValue"].(map[string]any); ok {
 				dv = valueString(dpv["value"])
 			}
-			if dv != "" && strings.Contains(strings.ToLower(ptype), "password") {
+			if dv != "" && (sensitiveParamRe.MatchString(str(def["name"])) || sensitiveParamRe.MatchString(ptype) || sensitiveParamRe.MatchString(str(def["_class"]))) {
 				dv = "***"
 			}
 			out = append(out, map[string]any{
@@ -500,11 +517,9 @@ func valueString(v any) string {
 		return ""
 	case string:
 		return t
-	case float64:
-		if t == float64(int64(t)) {
-			return fmt.Sprintf("%d", int64(t))
-		}
-		return fmt.Sprintf("%v", t)
+	case map[string]any, []any:
+		raw, _ := json.Marshal(t)
+		return string(raw)
 	default:
 		return fmt.Sprintf("%v", t)
 	}
@@ -532,7 +547,7 @@ func textValue(m map[string]any) map[string]any {
 // formatTS renders a Jenkins millisecond epoch as local readable time.
 func formatTS(v any) string {
 	f, ok := jsonutil.Int64(v)
-	if !ok || f <= 0 {
+	if !ok {
 		return ""
 	}
 	return time.UnixMilli(f).Local().Format("2006-01-02 15:04:05.000 -07:00")
@@ -541,8 +556,11 @@ func formatTS(v any) string {
 // formatDuration humanizes a Jenkins millisecond duration.
 func formatDuration(v any) string {
 	f, ok := jsonutil.Int64(v)
-	if !ok || f <= 0 {
+	if !ok {
 		return ""
+	}
+	if f > math.MaxInt64/int64(time.Millisecond) || f < math.MinInt64/int64(time.Millisecond) {
+		return fmt.Sprintf("%dms", f)
 	}
 	return (time.Duration(f) * time.Millisecond).String()
 }

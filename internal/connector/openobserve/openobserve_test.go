@@ -330,7 +330,10 @@ func TestStreamLsAndSchema(t *testing.T) {
 	if !strings.Contains(out, "_timestamp") || !strings.Contains(out, "Utf8") {
 		t.Fatalf("stream schema output unexpected:\n%s", out)
 	}
-	env = runJSON(t, "o2", "stream", "schema", "app")
+	env = runJSON(t, "o2", "stream", "schema", "app", "--limit", "1")
+	if len(env["data"].(map[string]any)["schema"].([]any)) != 2 || env["meta"].(map[string]any)["truncated"] == true {
+		t.Fatal("stream schema JSON should keep the complete response")
+	}
 	if env["data"].(map[string]any)["name"] != "app" {
 		t.Fatalf("schema JSON not raw: %v", env["data"])
 	}
@@ -450,7 +453,10 @@ func TestHitsToTable(t *testing.T) {
 		json.RawMessage(`{"log":"a","_timestamp":1674213225158000,"meta":{"x":1}}`),
 		json.RawMessage(`{"log":"b","extra":[1,2],"nothing":null,"_timestamp":1674213226158000}`),
 	}
-	cols, rows := hitsToTable(hits, nil)
+	cols, rows, err := hitsToTable(hits, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := []string{"_timestamp", "log", "meta", "extra", "nothing"}
 	if fmt.Sprint(cols) != fmt.Sprint(want) {
 		t.Fatalf("cols = %v, want %v", cols, want)
@@ -818,6 +824,10 @@ func TestApiLs(t *testing.T) {
 	entries := env["data"].([]any)
 	if len(entries) != 1 || entries[0].(map[string]any)["path"] != "/api/{org_id}/streams" {
 		t.Fatalf("api ls JSON unexpected: %v", entries)
+	}
+	env = runJSON(t, "o2", "apidoc", "ls", "--limit", "1")
+	if len(env["data"].([]any)) != 1 || env["meta"].(map[string]any)["truncated"] != true {
+		t.Fatal("expected one endpoint and truncation metadata")
 	}
 }
 

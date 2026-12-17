@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"math"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -211,6 +212,46 @@ func TestRenderReply(t *testing.T) {
 	}
 	if r.Value.(map[string]any)["k"].(reply).Value != "v" {
 		t.Fatalf("map value = %+v", r.Value)
+	}
+}
+
+func TestMapIdentifiersAndNonFiniteScores(t *testing.T) {
+	fields := map[any]any{
+		"abc1": "first", "abc2": "second", "\xff": "bytes", "ff": "text",
+		"~hex:ff": "literal", int64(1): "number", "1": "string",
+		"~int64:1": "escaped", "score": math.Inf(1),
+	}
+	r, truncated := renderReply(fields, "hex", 3)
+	m := r.Value.(map[string]any)
+	if !truncated || len(m) != len(fields) {
+		t.Fatalf("lost fields or truncation flag: %+v, %v", m, truncated)
+	}
+	for k, want := range map[string]string{
+		"abc1": "fir", "abc2": "sec", "~hex:ff": "byt", "ff": "tex",
+		"~~hex:ff": "lit", "~int64:1": "num", "1": "str",
+		"~~int64:1": "esc", "score": "+Inf",
+	} {
+		if got, ok := m[k].(reply); !ok || got.Value != want {
+			t.Errorf("key %q = %+v, want %q", k, m[k], want)
+		}
+	}
+	if got := renderIdentifier("\xff", "base64"); got != "~base64:/w==" {
+		t.Errorf("base64 field = %q", got)
+	}
+	r, truncated = renderReply([]any{math.Inf(-1), math.NaN(), int64(math.MaxInt64)}, "hex", 0)
+	b, err := json.Marshal(r.Value)
+	if err != nil || truncated || string(b) != `[{"type":"double","value":"-Inf"},{"type":"double","value":"NaN"},{"type":"integer","value":9223372036854775807}]` {
+		t.Fatalf("numeric reply: %s, %v", b, err)
+	}
+}
+
+func TestSetRejectsLossyTTL(t *testing.T) {
+	setupEnv(t)
+	for _, ttl := range []string{"-1s", "500us", "1500us"} {
+		_, err := runMuxcat(t, "redis", "set", "key", "value", "--ttl", ttl)
+		if err == nil || output.ToError(err).Code != output.CodeMissingArgument || !strings.Contains(err.Error(), "--ttl") {
+			t.Errorf("ttl %s: %v", ttl, err)
+		}
 	}
 }
 

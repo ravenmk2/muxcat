@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/big"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -112,6 +114,28 @@ func renderString(s string, binary string, maxBytes int) (string, bool) {
 	return hex.EncodeToString(b), truncated
 }
 
+// Identifiers must remain distinct even when a prefix is shared or a
+// printable key happens to match the encoded bytes of another key.
+func renderIdentifier(s, binary string) string {
+	if !isDisplayable(s) {
+		if binary == "base64" {
+			return "~base64:" + base64.StdEncoding.EncodeToString([]byte(s))
+		}
+		return "~hex:" + hex.EncodeToString([]byte(s))
+	}
+	if strings.HasPrefix(s, "~") {
+		return "~" + s
+	}
+	return s
+}
+
+func renderDouble(n float64) any {
+	if math.IsInf(n, 0) || math.IsNaN(n) {
+		return strconv.FormatFloat(n, 'g', -1, 64)
+	}
+	return n
+}
+
 // isDisplayable reports whether s is valid UTF-8 with every rune printable
 // or whitespace (\n, \t, \r); values with control characters (e.g. \x01)
 // fall back to binary encoding so invisible bytes never reach the output.
@@ -162,7 +186,7 @@ func renderReply(v any, binary string, maxBytes int) (reply, bool) {
 	case int64:
 		return reply{Type: "integer", Value: t}, false
 	case float64:
-		return reply{Type: "double", Value: t}, false
+		return reply{Type: "double", Value: renderDouble(t)}, false
 	case bool:
 		return reply{Type: "boolean", Value: t}, false
 	case *big.Int:
@@ -181,10 +205,15 @@ func renderReply(v any, binary string, maxBytes int) (reply, bool) {
 		m := make(map[string]any, len(t))
 		truncated := false
 		for k, e := range t {
-			ks, keyTrunc := renderString(fmt.Sprint(k), binary, maxBytes)
+			var ks string
+			if s, ok := k.(string); ok {
+				ks = renderIdentifier(s, binary)
+			} else {
+				ks = fmt.Sprintf("~%T:%v", k, k)
+			}
 			r, valTrunc := renderReply(e, binary, maxBytes)
 			m[ks] = r
-			truncated = truncated || keyTrunc || valTrunc
+			truncated = truncated || valTrunc
 		}
 		return reply{Type: "map", Value: m}, truncated
 	default:

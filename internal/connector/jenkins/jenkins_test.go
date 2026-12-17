@@ -528,6 +528,15 @@ func TestJobLs(t *testing.T) {
 	if len(jobs) != 3 {
 		t.Fatalf("JSON mode jobs = %d, want 3 (root only)", len(jobs))
 	}
+	env = runJSON(t, "jk", "job", "ls", "--class", "workflow-job")
+	list := env["data"].(map[string]any)["listing"].([]any)
+	if len(list) != 2 || list[1].(map[string]any)["fullName"] != "team/backend" {
+		t.Fatal("recursive JSON listing lost nested job")
+	}
+	env = runJSON(t, "jk", "job", "ls", "--class", "workflow-job", "--limit", "1")
+	if len(env["data"].(map[string]any)["listing"].([]any)) != 1 || env["meta"].(map[string]any)["truncated"] != true {
+		t.Fatal("recursive JSON listing did not honor the row cap")
+	}
 
 	// --folder starts the listing from that folder.
 	out, err = runMuxcat(t, "jk", "job", "ls", "--folder", "team")
@@ -1116,10 +1125,7 @@ func TestBuildLogFollow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	i1 := strings.Index(out, "part-one")
-	i2 := strings.Index(out, "part-two")
-	i3 := strings.Index(out, "part-three")
-	if i1 < 0 || i2 < 0 || i3 < 0 || i1 >= i2 || i2 >= i3 {
+	if out != "part-one\npart-two\npart-three\n" {
 		t.Fatalf("follow chunks missing or out of order:\n%s", out)
 	}
 
@@ -1196,5 +1202,121 @@ func TestTimestampPrecision(t *testing.T) {
 	want := time.UnixMilli(1674213225158).Local().Format("2006-01-02 15:04:05.000 -07:00")
 	if got := formatTS(n); got != want {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestJenkinsProgressiveData(t *testing.T) {
+	setupEnv(t)
+	shrinkPollIntervals(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/job/demo/lastBuild/api/json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"number":7}`)
+	})
+	mux.HandleFunc("/job/demo/7/logText/progressiveText", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("start") {
+		case "0":
+			w.Header().Set("X-Text-Size", "9007199254740993")
+			w.Header().Set("X-More-Data", "true")
+			_, _ = fmt.Fprint(w, "discard\r\npart\xe7")
+		case "9007199254740993":
+			w.Header().Set("X-Text-Size", "9007199254740999")
+			_, _ = fmt.Fprint(w, "\x8c\xab\r\n\r\n")
+		default:
+			t.Error("lost Jenkins offset precision")
+		}
+	})
+	mux.HandleFunc("/job/demo/8/logText/progressiveText", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("start") == "0" {
+			w.Header().Set("X-Text-Size", "4")
+			w.Header().Set("X-More-Data", "true")
+			_, _ = fmt.Fprint(w, "part")
+			return
+		}
+		w.Header().Set("X-Text-Size", "1")
+		_, _ = fmt.Fprint(w, "duplicate")
+	})
+	mux.HandleFunc("/job/demo/9/logText/progressiveText", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Text-Size", "5")
+		_, _ = fmt.Fprint(w, "a\r\n\r\n")
+	})
+	mux.HandleFunc("/job/demo/10/logText/progressiveText", func(w http.ResponseWriter, _ *http.Request) {})
+	server := &jkServer{Server: httptest.NewServer(mux)}
+	defer server.Close()
+	server.addConn(t, "local")
+	env := runJSON(t, "jk", "build", "log", "demo", "last", "--follow", "--limit", "1")
+	if got := env["data"].(map[string]any)["log"]; got != "discard\r\npart猫\r\n\r\n" {
+		t.Fatalf("joined log = %q", got)
+	}
+	env = runJSON(t, "jk", "build", "log", "demo", "9", "--limit", "1")
+	if got := env["data"].(map[string]any)["log"]; got != "\r\n" {
+		t.Fatalf("last blank line = %q", got)
+	}
+	env = runJSON(t, "jk", "build", "log", "demo", "10")
+	if got := env["data"].(map[string]any)["log"]; got != "" {
+		t.Fatal("empty response introduced data")
+	}
+	_, err := runMuxcat(t, "jk", "build", "log", "demo", "8", "--follow", "--json")
+	if err == nil {
+		t.Fatal("accepted a backwards server offset")
+	}
+	e := output.ToError(err)
+	if e.Code != output.CodeQueryError || !e.Meta.Truncated || e.Data.(map[string]any)["log"] != "part" {
+		t.Fatal("lost partial log")
+	}
+}
+
+func TestJenkinsPipelineValues(t *testing.T) {
+	setupEnv(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/job/demo/7/api/json", func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Query().Get("tree"), "changeSets[") {
+			t.Error("missing Pipeline change sets")
+		}
+		_, _ = fmt.Fprint(w, `{"number":7,"duration":9007199254740993,"timestamp":0,"actions":[{"parameters":[{"name":"ENV","value":{"n":9007199254740993}}]}],"changeSet":{"items":[{"msg":"first"}]},"changeSets":[{"items":[{"msg":"first"}]},{"items":[{"msg":"second"}]}]}`)
+	})
+	mux.HandleFunc("/job/demo/api/json", func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Query().Get("tree"), "parameterDefinitions[name,type,_class,") {
+			t.Error("missing parameter class for credential masking")
+		}
+		_, _ = fmt.Fprint(w, `{"property":[{"parameterDefinitions":[
+			{"type":"StringParameterDefinition","name":"TOKEN","defaultParameterValue":{"value":"s3cret"}},
+			{"_class":"CredentialsParameterDefinition","name":"SOURCE","defaultParameterValue":{"value":"topsecret"}}
+		]}]}`)
+	})
+	server := &jkServer{Server: httptest.NewServer(mux)}
+	defer server.Close()
+	server.addConn(t, "local")
+	env := runJSON(t, "jk", "build", "show", "demo", "7")
+	data := env["data"].(map[string]any)
+	if data["duration"] != "9007199254740993ms" || data["timestamp"] == "" || fmt.Sprint(data["changes"]) != "[first second]" || data["parameters"].([]any)[0].(map[string]any)["value"] != `{"n":9007199254740993}` {
+		t.Fatal("incomplete build metadata")
+	}
+	for _, mode := range []string{"tsv", "json", "plain", "table"} {
+		out, err := runMuxcat(t, "jk", "job", "show", "demo", "--output", mode)
+		if err != nil || strings.Contains(out, "s3cret") || strings.Contains(out, "topsecret") || !strings.Contains(out, "***") {
+			t.Fatal("job parameter masking failed")
+		}
+	}
+}
+
+func TestJenkinsSparseLists(t *testing.T) {
+	setupEnv(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/queue/api/json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"items":[{"id":9007199254740993,"task":{"name":"demo"}}]}`)
+	})
+	mux.HandleFunc("/computer/api/json", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"computer":[{"displayName":"demo","numExecutors":2}]}`)
+	})
+	server := &jkServer{Server: httptest.NewServer(mux)}
+	defer server.Close()
+	server.addConn(t, "local")
+	out, err := runMuxcat(t, "jk", "queue", "ls", "--output", "tsv")
+	if err != nil || !strings.Contains(out, "9007199254740993\tdemo\t") {
+		t.Fatalf("queue: %q, %v", out, err)
+	}
+	out, err = runMuxcat(t, "jk", "node", "ls", "--output", "tsv")
+	if err != nil || !strings.Contains(out, "demo\t\t\t?/2\t") {
+		t.Fatalf("nodes: %q, %v", out, err)
 	}
 }

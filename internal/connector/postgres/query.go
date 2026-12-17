@@ -27,10 +27,13 @@ var queryVerbs = map[string]bool{
 }
 
 func isQuery(sqlText string) bool {
-	kw := firstKeyword(sqlText)
-	if kw == "WITH" {
+	kw := sqlutil.PostgresKeyword(sqlText)
+	switch kw {
+	case "WITH":
 		_, rows := sqlutil.RouteCTE(sqlText, sqlutil.Postgres)
 		return rows
+	case "INSERT", "UPDATE", "DELETE", "MERGE":
+		return sqlutil.PostgresWriteReturnsRows(sqlText)
 	}
 	return queryVerbs[kw]
 }
@@ -66,9 +69,9 @@ func newQueryCmd() *cobra.Command {
 		Long: `Execute one SQL statement. The statement comes from the positional
 argument, --file <path>, --file - (stdin), or a piped stdin. A
 statement leading with SELECT/TABLE/VALUES/EXPLAIN/SHOW
-returns a result set. For WITH, the outer statement determines the
-result, including an outer RETURNING clause. Other statements
-report rows_affected.
+returns a result set, as does INSERT/UPDATE/DELETE/MERGE with
+RETURNING. For WITH, the outer statement determines the result.
+Other statements report rows_affected.
 
 Use --stream jsonl or --stream tsv for incremental rows in text mode.
 Streams respect --limit, have no envelope, and may be partial on error.
@@ -78,7 +81,7 @@ connection only read statements pass the client-side guard.
 Multi-statement scripts are not supported.`,
 		Args: cobra.MaximumNArgs(1),
 		Example: `  muxcat postgres query "SELECT id, email FROM users LIMIT 5"
-  muxcat postgres query "UPDATE users SET active = true WHERE id = 42"
+  muxcat postgres query "UPDATE users SET active = true WHERE id = 42 RETURNING id"
   muxcat postgres query --file report.sql --json
   echo "SELECT * FROM pg_stat_activity" | muxcat postgres query --db analytics`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -291,8 +294,9 @@ func newSchemaCmd() *cobra.Command {
 		Short: "Describe tables: column summary without arguments, full definition of a single table otherwise",
 		Long: `Describe table structure (PostgreSQL has no SHOW CREATE TABLE).
 Without arguments it prints a column-definition summary of every
-user BASE TABLE. With a table name it prints a \d+-style structured
-description: columns (name/type/nullable/default), indexes, and
+user BASE TABLE, optionally filtered by --schema. With a table name
+it prints a \d+-style structured description: columns (including
+generated expressions and identity modes), indexes, and
 constraints (including foreign keys); JSON is fully structured
 ({table, schema, columns, indexes, constraints}). --schema selects
 the schema, otherwise the search_path applies.`,
@@ -334,18 +338,17 @@ the schema, otherwise the search_path applies.`,
 
 			rs, err := db.QueryContext(ctx,
 				`SELECT c.table_schema, c.table_name, c.column_name,
-				        CASE
-				          WHEN c.data_type = 'ARRAY' THEN substring(c.udt_name from 2) || '[]'
-				          WHEN c.character_maximum_length IS NOT NULL THEN c.data_type || '(' || c.character_maximum_length || ')'
-				          WHEN c.data_type IN ('numeric', 'decimal') AND c.numeric_precision IS NOT NULL THEN c.data_type || '(' || c.numeric_precision || ',' || c.numeric_scale || ')'
-				          ELSE c.data_type
-				        END,
-				        c.is_nullable, c.column_default
+				        pg_catalog.format_type(a.atttypid, a.atttypmod),
+				        c.is_nullable, c.column_default, c.generation_expression, c.identity_generation
 				 FROM information_schema.columns c
 				 JOIN information_schema.tables t
 				   ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+				 JOIN pg_catalog.pg_namespace n ON n.nspname = c.table_schema
+				 JOIN pg_catalog.pg_class r ON r.relnamespace = n.oid AND r.relname = c.table_name
+				 JOIN pg_catalog.pg_attribute a ON a.attrelid = r.oid AND a.attnum = c.ordinal_position
 				 WHERE c.table_schema NOT IN ('pg_catalog', 'information_schema') AND t.table_type = 'BASE TABLE'
-				 ORDER BY c.table_schema, c.table_name, c.ordinal_position`)
+				   AND ($1::text = '' OR c.table_schema = $1)
+				 ORDER BY c.table_schema, c.table_name, c.ordinal_position`, schemaName)
 			if err != nil {
 				return classifyErr(err, "query failed")
 			}
@@ -353,7 +356,7 @@ the schema, otherwise the search_path applies.`,
 			rows := make([][]any, 0)
 			tables := make([]map[string]any, 0)
 			var curSchema, curTable string
-			var curCols []map[string]any
+			var curCols []describeColumn
 			flush := func() {
 				if curTable == "" {
 					return
@@ -364,43 +367,43 @@ the schema, otherwise the search_path applies.`,
 				curCols = nil
 			}
 			for rs.Next() {
-				var sch, tbl, col, typ, nullable string
-				var def sql.NullString
-				if err := rs.Scan(&sch, &tbl, &col, &typ, &nullable, &def); err != nil {
+				var sch, tbl, nullable string
+				var col describeColumn
+				if err := rs.Scan(&sch, &tbl, &col.Name, &col.Type, &nullable, &col.Default, &col.GenerationExpression, &col.IdentityGeneration); err != nil {
 					return classifyErr(err, "failed to read results")
 				}
-				rows = append(rows, []any{sch, tbl, col, typ, nullable, nullStr(def)})
+				col.Nullable = nullable == "YES"
+				rows = append(rows, []any{sch, tbl, col.Name, col.Type, nullable, col.Default, col.GenerationExpression, col.IdentityGeneration})
 				if sch != curSchema || tbl != curTable {
 					flush()
 					curSchema, curTable = sch, tbl
 				}
-				curCols = append(curCols, map[string]any{
-					"name": col, "type": typ,
-					"nullable": nullable == "YES", "default": nullStr(def),
-				})
+				curCols = append(curCols, col)
 			}
 			flush()
 			if err := rs.Err(); err != nil {
 				return classifyErr(err, "failed to read results")
 			}
 			return cli.RenderResult(cmd, &output.Result{
-				Columns:   []string{"schema", "table", "column", "type", "nullable", "default"},
+				Columns:   []string{"schema", "table", "column", "type", "nullable", "default", "generation_expression", "identity_generation"},
 				Rows:      rows,
 				JSONData:  map[string]any{"tables": tables},
 				CellStyle: cellStyle,
 			}, meta(name, start, false))
 		},
 	}
-	c.Flags().String("schema", "", "schema of the table (default: search_path resolution)")
+	c.Flags().String("schema", "", "filter the summary or resolve a named table in this schema")
 	return c
 }
 
-// describeColumn is one column of a single-table description.
+// describeColumn is shared by the summary and the single-table description.
 type describeColumn struct {
-	Name     string `json:"name"`
-	Type     string `json:"type"`
-	Nullable bool   `json:"nullable"`
-	Default  any    `json:"default"`
+	Name                 string `json:"name"`
+	Type                 string `json:"type"`
+	Nullable             bool   `json:"nullable"`
+	Default              any    `json:"default"`
+	GenerationExpression any    `json:"generation_expression,omitempty"`
+	IdentityGeneration   any    `json:"identity_generation,omitempty"`
 }
 
 // describeIndex is one index of a single-table description.
@@ -451,8 +454,12 @@ func describeTable(ctx context.Context, db *sql.DB, schemaName, table string) (*
 	attRef := quoteIdent(desc.Schema) + "." + quoteIdent(desc.Table)
 	rs, err := db.QueryContext(ctx,
 		`SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod),
-		        NOT a.attnotnull, pg_get_expr(d.adbin, d.adrelid)
+		        NOT (a.attnotnull OR t.typnotnull),
+		        CASE WHEN a.attgenerated = '' THEN pg_get_expr(d.adbin, d.adrelid) END,
+		        CASE WHEN a.attgenerated <> '' THEN pg_get_expr(d.adbin, d.adrelid) END,
+		        CASE a.attidentity WHEN 'a' THEN 'ALWAYS' WHEN 'd' THEN 'BY DEFAULT' END
 		 FROM pg_attribute a
+		 JOIN pg_type t ON t.oid = a.atttypid
 		 LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
 		 WHERE a.attrelid = $1::regclass AND a.attnum > 0 AND NOT a.attisdropped
 		 ORDER BY a.attnum`, attRef)
@@ -461,12 +468,10 @@ func describeTable(ctx context.Context, db *sql.DB, schemaName, table string) (*
 	}
 	for rs.Next() {
 		var col describeColumn
-		var def sql.NullString
-		if err := rs.Scan(&col.Name, &col.Type, &col.Nullable, &def); err != nil {
+		if err := rs.Scan(&col.Name, &col.Type, &col.Nullable, &col.Default, &col.GenerationExpression, &col.IdentityGeneration); err != nil {
 			_ = rs.Close()
 			return nil, err
 		}
-		col.Default = nullStr(def)
 		desc.Columns = append(desc.Columns, col)
 	}
 	_ = rs.Close()
@@ -552,11 +557,16 @@ func renderTableDescription(cmd *cobra.Command, connName string, desc *tableDesc
 		}
 	}
 	pad := func(s string, w int) string { return s + strings.Repeat(" ", w-len(s)) }
-	fmt.Fprintf(&b, "  %s  %s  nullable  default\n", pad("column", nameW), pad("type", typeW))
+	fmt.Fprintf(&b, "  %s  %s  nullable  default / generation\n", pad("column", nameW), pad("type", typeW))
 	for _, c := range desc.Columns {
 		def := ""
-		if s, ok := c.Default.(string); ok {
-			def = s
+		switch {
+		case c.GenerationExpression != nil:
+			def = fmt.Sprintf("GENERATED ALWAYS AS (%v)", c.GenerationExpression)
+		case c.IdentityGeneration != nil:
+			def = fmt.Sprintf("GENERATED %v AS IDENTITY", c.IdentityGeneration)
+		case c.Default != nil:
+			def = fmt.Sprint(c.Default)
 		}
 		fmt.Fprintf(&b, "  %s  %s  %-8v  %s\n", pad(c.Name, nameW), pad(c.Type, typeW), c.Nullable, def)
 	}

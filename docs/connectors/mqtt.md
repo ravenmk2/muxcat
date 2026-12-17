@@ -56,8 +56,8 @@ mqtt connector 走 MQTT **wire 协议**（数据面），与 emqx connector（Ma
 mqtt pub <topic> (--payload P | --payload-file F | --payload -) [--qos 0|1|2] [--retain] [--count N（默认 1，上限 100000）] [--client-id id]
 ```
 
-- payload 三选一互斥：`--payload` 直接给、`--payload-file` 读文件（上限 1MB）、`--payload -` 读 stdin；缺省报 `MISSING_ARGUMENT`。
-- QoS 1/2 等 PUBACK/PUBCOMP（v3 token 等待 / v5 PublishResponse）后才返回；失败计入错误。
+- payload 三选一互斥：`--payload` 直接给、`--payload-file` 读文件（上限 1 MiB，超限在发送前拒绝）、`--payload -` 读 stdin；缺省报 `MISSING_ARGUMENT`。
+- QoS 1/2 等 PUBACK/PUBCOMP（v3 token 等待 / v5 PublishResponse）后才返回。MQTT 5 的 PUBACK、PUBREC、PUBCOMP 失败码会令命令失败，该次发布不计入 `sent`。
 - 统一 data 形状 `{topic, qos, retain, sent}`。`--count` 循环发送（同一连接内），首发即失败 sent=0 直接报错；中途失败走 `RenderPartial` 报已发数量；大 `--count` 时 stderr 打进度。
 - pub 是写操作：readonly 连接上 **dial 前** 拦截 `READONLY_VIOLATION`。
 
@@ -68,7 +68,8 @@ mqtt sub <topic-filter> [--count N（默认 1，上限 10000）] [--timeout 30s]
 ```
 
 - 一次性模式：收满 N 条或超时退出，envelope 一次返回；文本列 `topic, qos, retained, payload`（payload 截断 1KiB，非 UTF-8 报大小；`--json` 全量，二进制 base64 + `payload_encoding`）。**0 条超时** → `TIMEOUT`（exit 3），hint 提示放宽 `--timeout` 或检查 topic filter；收到部分消息则正常返回已收部分。
-- `--file <dir>` 每消息落盘 0600（`<filter>-0.bin`…，filter 中非 `[a-zA-Z0-9-_.]` 字符转 `_`），envelope 给文件路径列表。
+- `--file <dir>` 每消息新建文件 0600（`<filter>-0.bin`…，filter 中非 `[a-zA-Z0-9-_.]` 字符转 `_`），envelope 给文件路径列表。遇到重名或写入失败时保留已有文件，清理本批已新建的文件。短会话收到消息后由库自动确认，导出失败无法保证重新投递。
+- 两种协议均检查 SUBACK，订阅被拒时直接返回 `QUERY_ERROR`。MQTT 5 共享订阅按 broker 投递的实际主题显示。
 - 会话为 clean start + 随机 clientID，批模式只收订阅窗口内的新消息（及 retained 消息）；窗口内断连不做重订阅（短会话模型，库 auto-reconnect 关闭）。
 
 ## readonly 分界

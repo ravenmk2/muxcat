@@ -406,8 +406,8 @@ type api interface {
 	configType(ctx context.Context, dataID, group, namespace string) string
 	configPublish(ctx context.Context, dataID, group, namespace, content, contentType string) error
 	configDelete(ctx context.Context, dataID, group, namespace string) error
-	configList(ctx context.Context, dataID, group, namespace string, pageNo, pageSize int) (*configPage, error)
-	serviceList(ctx context.Context, namespace string, pageNo, pageSize int) (*servicePage, error)
+	configList(ctx context.Context, dataID, group, namespace string, pageNo, pageSize int) (*listPage, error)
+	serviceList(ctx context.Context, namespace, group string, pageNo, pageSize int) (*listPage, error)
 	serviceDetail(ctx context.Context, service, group, namespace string) (any, error)
 	instanceList(ctx context.Context, service, group, namespace string) ([]instanceInfo, error)
 	namespaceList(ctx context.Context) ([]namespaceInfo, error)
@@ -422,45 +422,21 @@ func (c *client) api() api {
 	return apiV2{c}
 }
 
-// configItem is one row of a config listing.
-type configItem struct {
-	DataID    string
-	Group     string
-	Namespace string
-	Type      string
-}
-
-type configPage struct {
-	Total int
-	Items []configItem
-}
-
-// serviceItem is one row of a service listing.
-type serviceItem struct {
-	Name  string
-	Group string
-}
-
-type servicePage struct {
-	Total    int
-	Services []serviceItem
-}
-
 // instanceInfo is one row of an instance listing.
 type instanceInfo struct {
 	IP      string
-	Port    int
-	Weight  float64
-	Healthy bool
-	Enabled bool
+	Port    any
+	Weight  any
+	Healthy any
+	Enabled any
 }
 
 // namespaceInfo is one row of a namespace listing.
 type namespaceInfo struct {
 	Namespace   string
 	ShowName    string
-	Quota       int
-	ConfigCount int
+	Quota       any
+	ConfigCount any
 }
 
 // openForCmd resolves the connection for a data command and builds an
@@ -524,20 +500,13 @@ func strOf(m map[string]any, keys ...string) string {
 	return ""
 }
 
-// intOf reads a numeric field tolerantly.
-func intOf(m map[string]any, keys ...string) int {
-	for _, k := range keys {
-		switch n := m[k].(type) {
-		case json.Number:
-			if v, ok := jsonutil.Integer(n); ok {
-				return int(v)
-			}
-		case string:
-			var v int
-			if _, err := fmt.Sscan(n, &v); err == nil {
-				return v
-			}
+// Keep server-provided numeric precision, including numeric strings.
+func numericField(v any) any {
+	if s, ok := v.(string); ok {
+		var n json.Number
+		if json.Unmarshal([]byte(s), &n) == nil && n != "" {
+			return n
 		}
 	}
-	return 0
+	return v
 }

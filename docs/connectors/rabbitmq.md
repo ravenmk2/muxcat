@@ -8,7 +8,7 @@ RabbitMQ connector 通过 RabbitMQ Management HTTP API（HTTP Basic Auth：usern
 2. **版本探测**：`conn test` 读 `GET /api/overview` 的 `rabbitmq_version`/`product_name` 并展示。
 3. **门控能力不做客户端版本判断**：版本专属端点直接请求，404 时映射为 `UNSUPPORTED_OPERATION` + hint 说明所需最低版本（映射表见「版本兼容」）。
 
-JSON 数字参数按原数值发送，计数和响应中的大整数在文本及 JSON 输出中保留精度。
+JSON 数字参数按原数值发送，计数和响应中的大整数在文本及 JSON 输出中保留精度。列表中缺失的数字和布尔字段显示为空，保留实际的 0 和 false。内存及磁盘容量能整除 MiB 时显示 MiB，其余按字节显示。
 
 ## 配置模型（rabbitmq.json）
 
@@ -65,7 +65,7 @@ JSON 数字参数按原数值发送，计数和响应中的大整数在文本及
 | `rmq queue declare <name>` | `--vhost --durable=true --auto-delete --type classic\|quorum\|stream --args '<json>'` | `PUT /api/queues/<v>/<name>`，body `{durable, auto_delete, arguments}`（`--type` 映射 `x-queue-type`，`--args` 合并进 arguments） | `{queue, vhost, declared: true}` + Message |
 | `rmq queue delete <name>`（别名 `del`/`rm`） | `--vhost --if-empty --if-unused` | `DELETE /api/queues/<v>/<name>`（两个 if-* 为 query 参数） | `{queue, vhost, deleted: true}` |
 | `rmq queue purge <name>` | `--vhost` | `DELETE /api/queues/<v>/<name>/contents` | `{queue, vhost, purged: true}` |
-| `rmq queue get <name>` | `--vhost --limit 1..50（默认 1） --ackmode（默认 ack_requeue_true） --file <path>` | `POST /api/queues/<v>/<name>/get`，body `{count, ackmode, encoding:"auto", truncate:50000}` | 默认：`--json` 原样消息数组（payload 保持服务端编码）；文本列 `exchange, routing_key, redelivered, message_count, payload`，base64 payload 解码后展示、单条截断 1KiB 并标注。`--file`：payload 落盘（单条写 `<path>`，多条写 `<path>.0/.1...`，base64 先解码成原始字节，0600），`--json` 改报 `{files, count}` |
+| `rmq queue get <name>` | `--vhost --limit 1..50（默认 1） --ackmode（默认 ack_requeue_true） --file <path>` | `POST /api/queues/<v>/<name>/get`，body `{count, ackmode, encoding:"auto"}` | 默认：`--json` 原样消息数组（payload 保持服务端编码）；文本列 `exchange, routing_key, redelivered, message_count, payload`，base64 payload 解码后展示、单条截断 1KiB 并标注。`--file`：payload 落盘（单条写 `<path>`，多条写 `<path>.0/.1...`，base64 先解码成原始字节，0600，仅新建，重名时回滚本批新文件），`--json` 改报 `{files, count}` |
 
 - type 列跨版本解析：4.x 读 `type` 字段 → 否则 `arguments.x-queue-type` → 否则 `classic`（3.8 默认）。
 - `queue get` 是**调试设施**，不走高吞吐场景。`--ackmode` 四值分两组：peek 语义 `ack_requeue_true`（默认）/`reject_requeue_true`（消息回队，非破坏，readonly 连接可用）；破坏语义 `ack_requeue_false`/`reject_requeue_false`（消息出队/丢弃，help 中有警告，readonly 连接按 `READONLY_VIOLATION` 拦截）。
@@ -86,7 +86,7 @@ JSON 数字参数按原数值发送，计数和响应中的大整数在文本及
 
 | 命令 | 参数 / flag | 端点 | data 形状 |
 |---|---|---|---|
-| `rmq binding ls` | `--vhost --exchange --queue` 组合过滤 | `GET /api/bindings`、`/api/bindings/<v>`、`/api/bindings/<v>/e/<e>`、`/api/bindings/<v>/q/<q>`、`/api/bindings/<v>/e/<e>/q/<q>` | 文本列 `vhost, source, destination, type, routing_key, props`（props = properties_key） |
+| `rmq binding ls` | `--vhost --exchange --queue` 组合过滤 | `GET /api/bindings`、`/api/bindings/<v>`、`/api/exchanges/<v>/<e>/bindings/source`、`/api/queues/<v>/<q>/bindings`、`/api/bindings/<v>/e/<e>/q/<q>` | 文本列 `vhost, source, destination, type, routing_key, props`（props = properties_key） |
 | `rmq binding bind` | `--vhost --exchange --queue --routing-key --args`（`--exchange`/`--queue` 必填） | `POST /api/bindings/<v>/e/<e>/q/<q>` | `{vhost, exchange, queue, routing_key, bound: true}` |
 | `rmq binding unbind` | `--vhost --exchange --queue --props`（后三个必填） | `DELETE /api/bindings/<v>/e/<e>/q/<q>/<props>` | `{vhost, exchange, queue, unbound: true}` |
 
@@ -168,7 +168,7 @@ JSON 数字参数按原数值发送，计数和响应中的大整数在文本及
 
 | 命令 | 参数 / flag | 端点 | data 形状 |
 |---|---|---|---|
-| `rmq definitions export` | `--vhost --file` | `GET /api/definitions[/<v>]` | 默认 stdout：`--json` 原样文档，文本模式 pretty JSON；`--file` 写文件（0600），Value `{file, bytes}` + Message |
+| `rmq definitions export` | `--vhost --file` | `GET /api/definitions[/<v>]` | 默认 stdout：`--json` 原样文档，文本模式 pretty JSON；`--file` 新建文件（0600，重名报错），Value `{file, bytes}` + Message |
 | `rmq definitions import` | `--vhost --file <path\|->（缺省/- 读 stdin）` | `POST /api/definitions[/<v>]` | `{imported: true, bytes}` + Message |
 
 - import 先本地 `json.Valid` 校验（不合法报 `CONFIG_INVALID`，不发请求）；导入是合并语义，不删除文件中不存在的对象；写操作，readonly 拦截。
@@ -237,7 +237,7 @@ RabbitMQ 错误体为 `{"error":"...","reason":"..."}`，classifyStatus 解析�
 - **单次响应体上限 64MB**。
 - **stream 门控**依赖 404 映射，不做预检；3.8 服务器上 `stream ls`（复用 /api/queues）仍可用但恒为空列表，`stream connection/publisher/consumer` 报 `UNSUPPORTED_OPERATION`。
 - **SUPER 列为命名启发式**：按 `<super-stream>-<数字>` 后缀归属，普通 stream 若恰好以此模式命名会误归属。
-- **`exchange publish` / `queue get` 仅调试用**：同步、无 confirm、无高吞吐；payload 服务端截断 50000 字节，文本展示再截 1KiB（`--json` 保留服务端原值）；publish `--payload-file` 上限 1MB。
+- **`exchange publish` / `queue get` 仅调试用**：同步、无 confirm、无高吞吐；`queue get` 请求完整内容，有 `payload_bytes` 时核对解码后的字节数。文本预览最多 1 KiB，`--json` 保留服务端原值。HTTP 响应上限 64 MiB。破坏性模式使用 `--file` 时，发送请求前先检查目标目录及所有可能的文件名（包括只返回一条消息时的原路径）。服务端在客户端接收和写文件前就执行 ackmode，破坏性模式下即使导出失败也可能已移除消息。需保留消息时使用默认回队模式。publish 的 `--payload-file` 上限 1 MB，非 UTF-8 文件需指定 `--payload-encoding base64`。
 - 写操作守卫只有 readonly 连接（`READONLY_VIOLATION`），不设 `--yes` 确认（显式命令即意图）。
 - TLS 由 url scheme 决定，不支持自定义 CA / 跳过证书校验（后续迭代按需加）。
 - federation/shovel/limits 等其余管理面未封装，用 `rmq request` 透传可达。

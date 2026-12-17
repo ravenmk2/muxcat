@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -67,8 +68,8 @@ func newExchangeLsCmd() *cobra.Command {
 				e := obj(item)
 				rows = append(rows, []any{
 					str(e["name"]), str(e["vhost"]), str(e["type"]),
-					boolOf(e["durable"]), boolOf(e["auto_delete"]),
-					boolOf(e["internal"]),
+					e["durable"], e["auto_delete"],
+					e["internal"],
 				})
 			}
 			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
@@ -215,7 +216,8 @@ suited for large payloads or high rates. The result reports whether
 the message was routed to at least one queue.
 
 The payload comes from --payload or --payload-file (mutually
-exclusive; the file is capped at 1MB). --count sends the same message
+exclusive, the file is capped at 1MB). Use --payload-encoding base64
+for binary files. --count sends the same message
 repeatedly and summarizes how many were sent and routed; the first
 failure stops the loop and reports the partial count.`,
 		Args: cli.ExactArgs(1, "<name>", "name"),
@@ -242,6 +244,9 @@ failure stops the loop and reports the partial count.`,
 			payload, err := resolvePublishPayload(cmd, encoding)
 			if err != nil {
 				return err
+			}
+			if !utf8.ValidString(payload) {
+				return output.NewError(output.CodeConfigInvalid, "message is not valid UTF-8", "use --payload-file with --payload-encoding base64")
 			}
 			count, _ := cmd.Flags().GetInt("count")
 			if count < 1 || count > 10000 {
@@ -288,7 +293,12 @@ failure stops the loop and reports the partial count.`,
 				if derr != nil {
 					return cli.RenderPartial(cmd, summary(), meta(name, start, false), derr)
 				}
-				if boolOf(obj(raw)["routed"]) {
+				wasRouted, ok := obj(raw)["routed"].(bool)
+				if !ok {
+					return cli.RenderPartial(cmd, summary(), meta(name, start, false),
+						output.NewError(output.CodeQueryError, "publish response missing a boolean routed field", ""))
+				}
+				if wasRouted {
 					routed++
 				}
 			}

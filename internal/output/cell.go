@@ -74,8 +74,14 @@ func (s *CellStyle) FormatCell(v any, dbType string, color bool) string {
 		if s.BinaryHex && s.BytesAreBinary(dbType) {
 			return pal.Binary.Render(BinaryHex(val))
 		}
+		if !color || s.Palette == nil {
+			return string(val)
+		}
 		return pal.String.Render(string(val))
 	case string:
+		if !color || s.Palette == nil {
+			return val
+		}
 		return pal.String.Render(val)
 	case json.Number:
 		return pal.Number.Render(legacyCell(val))

@@ -73,32 +73,72 @@ func addConn(t *testing.T, name string, extra ...string) string {
 	return out
 }
 
+func TestDecodeText(t *testing.T) {
+	for _, tc := range []struct {
+		dbType, text string
+		want         any
+	}{
+		{"DATE", "0000-00-00", "0000-00-00"},
+		{"DATE", "2024-00-00", "2024-00-00"},
+		{"DATE", "2024-02-31", "2024-02-31"},
+		{"DATETIME", "2024-00-00 09:00:00.123456", "2024-00-00 09:00:00.123456"},
+		{"TIMESTAMP", "0000-00-00 00:00:00", "0000-00-00 00:00:00"},
+		{"DATE", "0001-01-01", time.Time{}},
+		{"DATETIME", "2024-02-29 01:02:03.123456", time.Date(2024, 2, 29, 1, 2, 3, 123456000, time.UTC)},
+		{"TIMESTAMP", "2024-02-29 01:02:03", time.Date(2024, 2, 29, 1, 2, 3, 0, time.UTC)},
+		{"DECIMAL", "9007199254740993.1200", "9007199254740993.1200"},
+		{"VARCHAR", "2024-02-29", "2024-02-29"},
+	} {
+		if got := decodeText(tc.dbType, tc.text); got != tc.want {
+			t.Errorf("decodeText(%s, %q) = %v, want %v", tc.dbType, tc.text, got, tc.want)
+		}
+	}
+}
+
+func TestCreateDDL(t *testing.T) {
+	for _, row := range []map[string]any{
+		{"Table": "t", "Create Table": "ddl"},
+		{"View": "v", "Create View": "ddl", "character_set_client": "utf8mb4", "collation_connection": "utf8mb4_general_ci"},
+	} {
+		if ddl, err := createDDL(row); err != nil || ddl != "ddl" {
+			t.Fatalf("createDDL = %q, %v", ddl, err)
+		}
+	}
+	if _, err := createDDL(map[string]any{"View": "v"}); err == nil {
+		t.Fatal("accepted a missing DDL column")
+	}
+}
+
 func TestDSN(t *testing.T) {
 	setupEnv(t)
 	enc, err := secret.Encrypt(testMasterKey, []byte("s3cret"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst := Instance{Host: "db.local", Port: 3307}
+	inst := Instance{Host: "db.example.com", Port: 3307}
 	conn := Connection{Instance: "x", Username: "alice", Password: enc, Database: "app"}
 
 	d, err := dsn(inst, conn, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"alice:s3cret@tcp(db.local:3307)/app", "parseTime=true", "tls=false"} {
+	for _, want := range []string{"alice:s3cret@tcp(db.example.com:3307)/app", "tls=false"} {
 		if !strings.Contains(d, want) {
-			t.Fatalf("dsn %q missing %q", d, want)
+			t.Fatal("missing DSN settings")
 		}
 	}
 
+	if strings.Contains(d, "parseTime=true") {
+		t.Fatal("driver would normalize zero and incomplete dates")
+	}
+
 	// TLS instance flips the tls param.
-	d, err = dsn(Instance{Host: "db.local", Port: 3306, TLS: true}, conn, "")
+	d, err = dsn(Instance{Host: "db.example.com", Port: 3306, TLS: true}, conn, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(d, "tls=true") {
-		t.Fatalf("tls dsn = %q", d)
+		t.Fatal("TLS disabled")
 	}
 
 	// --db overrides the connection database for the invocation only.
@@ -107,7 +147,7 @@ func TestDSN(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(d, "/other?") {
-		t.Fatalf("dbOverride dsn = %q", d)
+		t.Fatal("database override missing")
 	}
 	if conn.Database != "app" {
 		t.Fatalf("dbOverride must not mutate the connection, database = %q", conn.Database)
@@ -118,8 +158,8 @@ func TestDSN(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(d, "tcp(db.local:3307)/?") {
-		t.Fatalf("no-database dsn = %q", d)
+	if !strings.Contains(d, "tcp(db.example.com:3307)/?") {
+		t.Fatal("unexpected default database")
 	}
 }
 

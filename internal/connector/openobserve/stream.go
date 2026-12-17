@@ -73,6 +73,7 @@ func newStreamLsCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "ls",
 		Short: "List streams (GET /api/{org}/streams)",
+		Long:  "List stream statistics. --limit caps text rows. --json keeps the entire server response.",
 		Args:  cobra.NoArgs,
 		Example: `  muxcat openobserve stream ls
   muxcat openobserve stream ls --type traces
@@ -117,12 +118,11 @@ func newStreamLsCmd() *cobra.Command {
 					}
 				}
 			}
-			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
-			return cli.RenderResult(cmd, &output.Result{
+			return renderRows(cmd, name, start, &output.Result{
 				Columns:  cols,
 				Rows:     rows,
 				JSONData: raw,
-			}, meta(name, start, truncated))
+			}, false)
 		},
 	}
 	c.Flags().String("type", "logs", "stream type: logs|metrics|traces")
@@ -134,6 +134,7 @@ func newStreamSchemaCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "schema <name>",
 		Short: "Show a stream's schema (GET /api/{org}/streams/{name}/schema)",
+		Long:  "Show field names and types. --limit caps text rows. --json keeps the entire server response.",
 		Args:  cli.ExactArgs(1, "<name>", "name"),
 		Example: `  muxcat openobserve stream schema app_logs
   muxcat openobserve stream schema app_logs --json`,
@@ -172,12 +173,11 @@ func newStreamSchemaCmd() *cobra.Command {
 					}
 				}
 			}
-			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
-			return cli.RenderResult(cmd, &output.Result{
+			return renderRows(cmd, name, start, &output.Result{
 				Columns:  cols,
 				Rows:     rows,
 				JSONData: raw,
-			}, meta(name, start, truncated))
+			}, false)
 		},
 	}
 	c.Flags().String("type", "logs", "stream type: logs|metrics|traces")

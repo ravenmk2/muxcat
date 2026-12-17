@@ -66,5 +66,16 @@ func (c *clientV3) Subscribe(_ context.Context, filter string, qos byte, handler
 	if err := waitToken(token, c.timeout); err != nil {
 		return classifyV3(err, c.password)
 	}
+	// The v3 client completes even a rejected SUBACK without a token error.
+	// The result key may omit a shared subscription prefix.
+	ack, ok := token.(*mqttv3.SubscribeToken)
+	if !ok || len(ack.Result()) != 1 {
+		return output.NewError(output.CodeQueryError, "invalid MQTT subscription acknowledgment", "")
+	}
+	for _, granted := range ack.Result() {
+		if granted > qos {
+			return output.NewError(output.CodeQueryError, "subscription refused (code 0x"+hexByte(granted)+")", "check the topic filter and ACL permissions")
+		}
+	}
 	return nil
 }

@@ -58,7 +58,7 @@ func newSubLsCmd() *cobra.Command {
 				rows = append(rows, []any{
 					strOf(it, "clientid"),
 					strOf(it, "topic"),
-					intOf(it, "qos"),
+					numericField(it["qos"]),
 					strOf(it, "node"),
 				})
 			}

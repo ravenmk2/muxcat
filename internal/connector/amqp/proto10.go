@@ -1,14 +1,17 @@
 package amqp
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	amqp10 "github.com/Azure/go-amqp"
 	"github.com/rabbitmq/rabbitmq-amqp-go-client/pkg/rabbitmqamqp"
@@ -26,10 +29,11 @@ func init() {
 // RabbitMQ-specific management link. Publishers are cached per target so
 // --count loops reuse one link.
 type session10 struct {
-	conn     *rabbitmqamqp.AmqpConnection
-	mgmt     *rabbitmqamqp.AmqpManagement
-	pubs     map[string]*rabbitmqamqp.Publisher
-	password string
+	conn        *rabbitmqamqp.AmqpConnection
+	getConsumer *rabbitmqamqp.Consumer
+	mgmt        *rabbitmqamqp.AmqpManagement
+	pubs        map[string]*rabbitmqamqp.Publisher
+	password    string
 }
 
 func dial10(ctx context.Context, inst Instance, conn Connection, vhost, password string, timeout time.Duration) (Session, error) {
@@ -55,6 +59,9 @@ func dial10(ctx context.Context, inst Instance, conn Connection, vhost, password
 func (s *session10) Close() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	if s.getConsumer != nil {
+		_ = s.getConsumer.Close(ctx)
+	}
 	for _, p := range s.pubs {
 		_ = p.Close(ctx)
 	}
@@ -217,9 +224,8 @@ func message10(msg Outgoing) *amqp10.Message {
 	if msg.Persistent || props["expiration"] != nil || props["priority"] != nil {
 		header = &amqp10.MessageHeader{Durable: msg.Persistent}
 		if exp := propString(props, "expiration"); exp != "" {
-			if ms, err := parseMillis(exp); err == nil {
-				header.TTL = ms
-			}
+			ms, _ := strconv.ParseUint(exp, 10, 32) // validated before publishing
+			header.TTL = time.Duration(ms) * time.Millisecond
 		}
 		if f, ok := props["priority"].(int64); ok {
 			header.Priority = uint8(f)
@@ -272,15 +278,6 @@ func message10(msg Outgoing) *amqp10.Message {
 		m.ApplicationProperties = ap
 	}
 	return m
-}
-
-// parseMillis parses an expiration value in milliseconds.
-func parseMillis(s string) (time.Duration, error) {
-	var ms int64
-	if _, err := fmt.Sscanf(s, "%d", &ms); err != nil {
-		return 0, err
-	}
-	return time.Duration(ms) * time.Millisecond, nil
 }
 
 func (s *session10) publisher(ctx context.Context, exchange, routingKey string) (*rabbitmqamqp.Publisher, error) {
@@ -338,8 +335,21 @@ func (d *delivery10) Reject(ctx context.Context) error  { return d.dc.Discard(ct
 
 // normalize10 converts a 1.0 message to the normalized Delivery. The
 // broker annotates deliveries with x-exchange/x-routing-key.
-func normalize10(msg *amqp10.Message) *Delivery {
-	n := &Delivery{Payload: msg.GetData(), Properties: map[string]any{}}
+func normalize10(msg *amqp10.Message) (*Delivery, error) {
+	n := &Delivery{Properties: map[string]any{}}
+	switch body := msg.Value.(type) {
+	case nil:
+		if msg.Sequence != nil {
+			return nil, output.NewError(output.CodeUnsupportedOperation, "AMQP sequence bodies cannot be exported as bytes", "read this message with an AMQP sequence consumer")
+		}
+		n.Payload = bytes.Join(msg.Data, nil)
+	case []byte:
+		n.Payload = body
+	case string:
+		n.Payload = []byte(body)
+	default:
+		return nil, output.NewError(output.CodeUnsupportedOperation, "unsupported AMQP value body", "use an AMQP consumer supporting typed values")
+	}
 	if v, ok := msg.Annotations["x-exchange"].(string); ok {
 		n.Exchange = v
 	}
@@ -359,11 +369,11 @@ func normalize10(msg *amqp10.Message) *Delivery {
 		}
 	}
 	if p := msg.Properties; p != nil {
-		if v, ok := p.MessageID.(string); ok && v != "" {
-			n.Properties["message_id"] = v
+		if p.MessageID != nil {
+			n.Properties["message_id"] = identifier10(p.MessageID)
 		}
-		if v, ok := p.CorrelationID.(string); ok && v != "" {
-			n.Properties["correlation_id"] = v
+		if p.CorrelationID != nil {
+			n.Properties["correlation_id"] = identifier10(p.CorrelationID)
 		}
 		if p.ContentType != nil && *p.ContentType != "" {
 			n.Properties["content_type"] = *p.ContentType
@@ -377,17 +387,41 @@ func normalize10(msg *amqp10.Message) *Delivery {
 		if p.Subject != nil && *p.Subject != "" {
 			n.Properties["type"] = *p.Subject
 		}
-		if len(p.UserID) > 0 {
-			n.Properties["user_id"] = string(p.UserID)
+		if p.UserID != nil {
+			if utf8.Valid(p.UserID) {
+				n.Properties["user_id"] = string(p.UserID)
+			} else {
+				n.Properties["user_id"] = identifier10(p.UserID)
+			}
 		}
 		if p.CreationTime != nil {
-			n.Properties["timestamp"] = p.CreationTime.Format(time.RFC3339)
+			n.Properties["timestamp"] = p.CreationTime.Format(time.RFC3339Nano)
 		}
 	}
 	if len(msg.ApplicationProperties) > 0 {
 		n.Properties["headers"] = msg.ApplicationProperties
 	}
-	return n
+	return n, nil
+}
+
+func identifier10(id any) any {
+	switch v := id.(type) {
+	case amqp10.UUID:
+		return v.String()
+	case []byte:
+		return map[string][]byte{"base64": v}
+	default:
+		return id
+	}
+}
+
+func deliveryFrom10(dc rabbitmqamqp.IDeliveryContext) (DeliveryContext, error) {
+	msg, err := normalize10(dc.Message())
+	if err != nil {
+		// Closing the unsettled consumer lets the broker redeliver this body.
+		return nil, err
+	}
+	return &delivery10{dc: dc, n: msg}, nil
 }
 
 func (s *session10) newConsumer(ctx context.Context, queue string) (*rabbitmqamqp.Consumer, error) {
@@ -403,16 +437,13 @@ func (s *session10) newConsumer(ctx context.Context, queue string) (*rabbitmqamq
 // empty queue must not stall for the whole command timeout.
 const getWait = 5 * time.Second
 
-func (s *session10) Get(ctx context.Context, queue, mode string) (DeliveryContext, error) {
+func (s *session10) Get(ctx context.Context, queue string) (DeliveryContext, error) {
 	consumer, err := s.newConsumer(ctx, queue)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = consumer.Close(closeCtx)
-	}()
+	// The queue get command settles its one delivery after saving the payload.
+	s.getConsumer = consumer
 	waitCtx, cancel := context.WithTimeout(ctx, getWait)
 	defer cancel()
 	dc, err := consumer.Receive(waitCtx)
@@ -423,13 +454,7 @@ func (s *session10) Get(ctx context.Context, queue, mode string) (DeliveryContex
 		}
 		return nil, classify10(err, s.password)
 	}
-	d := &delivery10{dc: dc, n: normalize10(dc.Message())}
-	// Settle while the link is still open (the deferred Close above would
-	// otherwise invalidate the delivery context).
-	if err := settle(ctx, d, mode); err != nil {
-		return nil, err
-	}
-	return d, nil
+	return deliveryFrom10(dc)
 }
 
 // receiver10 wraps a 1.0 consumer.
@@ -448,7 +473,7 @@ func (r *receiver10) Receive(ctx context.Context) (DeliveryContext, error) {
 		}
 		return nil, classify10(err, r.password)
 	}
-	return &delivery10{dc: dc, n: normalize10(dc.Message())}, nil
+	return deliveryFrom10(dc)
 }
 
 func (r *receiver10) Close() error {

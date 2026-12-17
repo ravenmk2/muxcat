@@ -79,7 +79,9 @@ func newEndpointStatusCmd() *cobra.Command {
 		Use:   "status",
 		Short: "Report maintenance Status for every endpoint",
 		Long: `Report maintenance Status for every endpoint, each with its own
-timeout budget. A failed endpoint degrades to a row with only the
+timeout budget. The error column includes server-reported alarms
+and health issues alongside the endpoint's status metrics.
+A failed endpoint degrades to a row with only the
 error column filled; any failure makes the command exit non-zero
 after rendering the partial table (degraded result).`,
 		Args: cobra.NoArgs,
@@ -127,9 +129,7 @@ after rendering the partial table (degraded result).`,
 					rows = append(rows, []any{ep, nil, nil, nil, nil, nil, nil, nil, err.Error()})
 					continue
 				}
-				rows = append(rows, []any{ep, resp.Header.MemberId, resp.Version, resp.DbSize,
-					resp.Leader == resp.Header.MemberId, resp.RaftTerm,
-					resp.RaftIndex, resp.RaftAppliedIndex, ""})
+				rows = append(rows, statusRow(ep, resp))
 			}
 			m := meta(cfg, conn, name, start, false)
 			res := &output.Result{Columns: columns, Rows: rows}
@@ -142,6 +142,17 @@ after rendering the partial table (degraded result).`,
 	}
 	c.Flags().Bool("cluster", false, "probe every cluster member (client URLs via MemberList) instead of the configured endpoints")
 	return c
+}
+
+func statusRow(endpoint string, resp *clientv3.StatusResponse) []any {
+	var member, leader any
+	if resp.Header != nil && resp.Header.MemberId != 0 {
+		member = resp.Header.MemberId
+		leader = resp.Leader == resp.Header.MemberId
+	}
+	return []any{endpoint, member, resp.Version, resp.DbSize,
+		leader, resp.RaftTerm,
+		resp.RaftIndex, resp.RaftAppliedIndex, strings.Join(resp.Errors, ", ")}
 }
 
 // healthProbe is the per-endpoint outcome of an endpoint health probe.

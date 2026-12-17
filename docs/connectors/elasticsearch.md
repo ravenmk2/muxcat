@@ -60,14 +60,14 @@ Elasticsearch connector 通过 Elasticsearch REST API 接入，实现为纯 `net
 
 | 命令 | 参数 / flag | data 形状 |
 |---|---|---|
-| `es search <index>` | `-q/--query`（Lucene query_string）、`--file <path\|->`（完整 DSL body，`-` 读 stdin，stdin 为 TTY 时拒绝）、`--size`（默认 10）、`--from`（默认 0）、`--sort <field:asc\|desc>`（可重复，缺省 order 为 asc） | 始终 `POST /<index>/_search`。无 flag 时 match_all；`-q` 模式由客户端用 encoding/json 构造 DSL（不做字符串拼接）。`--query` 与 `--file` 互斥；`--file` 与 `--size/--from/--sort` 互斥（DSL body 自带分页排序）——均报 `CONFIG_INVALID`。文本模式渲染表格：`_id`、`_score` + 显式选择的 `_source`、`fields` 和实际返回的 hit fields（数组保留为紧凑 JSON）。缺失的显式列显示 `NULL`，同名的 fields 值用 `fields.` 前缀区别。其余顶层源字段按名称排序补列。`hits.total` 兼容两种形态（7.x 裸数字与 8/9 `{"value","relation"}` 对象）；`relation=gte` 时消息为 `total >= N`。`--json` 为原始响应体；`meta.truncated` 在返回数 < total 时置位 |
+| `es search <index>` | `-q/--query`（Lucene query_string）、`--file <path\|->`（完整 DSL body，`-` 读 stdin，stdin 为 TTY 时拒绝）、`--size`（默认 10）、`--from`（默认 0）、`--sort <field:asc\|desc>`（可重复，缺省 order 为 asc） | 始终 `POST /<index>/_search`。无 flag 时 match_all；`-q` 模式由客户端用 encoding/json 构造 DSL（不做字符串拼接）。`--query` 与 `--file` 互斥；`--file` 与 `--size/--from/--sort` 互斥（DSL body 自带分页排序）——均报 `CONFIG_INVALID`。文本模式渲染表格：`_id`、`_score` + 显式选择的 `_source`、`fields`、`docvalue_fields`、`stored_fields` 和实际返回的 hit fields（数组保留为紧凑 JSON）。缺失的显式列显示 `NULL`，同名的 fields 值用 `fields.` 前缀区别。其余顶层源字段按名称排序补列，跨索引命中时追加 `_index` 区分同名文档。嵌套对象数组的子字段按原位置投影，缺值保留 `null`。`hits.total` 兼容两种形态（7.x 裸数字与 8/9 `{"value","relation"}` 对象）。`--json` 保留原始响应体。返回数小于 total、`relation=gte`、超时、失败分片或提前终止时置 `meta.truncated=true`。后三种情况在文本模式下向 stderr 提示结果可能不完整，响应缺少 `hits.hits` 数组报 `QUERY_ERROR` |
 
 ### index / doc / cluster 组
 
 | 命令 | 说明 |
 |---|---|
-| `es index ls` | `GET /_cat/indices?format=json&h=...&s=index`；表格 `name,health,status,docs,size,pri,rep`（_cat 数值字段为字符串，渲染前转 int；size 保留人类可读串） |
-| `es index show <name>` | `GET /<index>`；文本 Value 为摘要（settings 的 shards/replicas、mappings 顶层字段列表与计数、aliases 列表）；`--json` 为原始 body |
+| `es index ls` | `GET /_cat/indices?format=json&h=...&s=index`；表格 `name,health,status,docs,size,pri,rep`（数值字段支持数字和数字字符串，保留大整数及小数精度，缺失值在 JSON 中为 null，占位符原样保留，size 保留人类可读串） |
+| `es index show <name>` | `GET /<index>`；文本 Value 为摘要（settings 的 shards/replicas、mappings 顶层字段列表与计数、aliases 列表），按实际索引名展示，别名或通配符命中多个索引时逐行列出；`--json` 为原始 body |
 | `es doc get <index> <id>` | `GET /<index>/_doc/<id>`；文本为 `_index/_id/_version` 头部行 + pretty `_source`；404 报 `QUERY_ERROR` + "document not found" hint（服务端 reason 透传） |
 | `es cluster health` | `GET /_cluster/health`；Value 为稳定字段集（status、cluster_name、node/shard 计数、timed_out 等） |
 | `es cluster nodes` | `GET /_cat/nodes?format=json&h=...&s=name`；表格 `name,ip,role,master,version,heap%,ram%,cpu,load_1m`（数值转换同上） |
@@ -96,7 +96,7 @@ Elasticsearch connector 通过 Elasticsearch REST API 接入，实现为纯 `net
 ## 已知限制
 
 - 无客户端版本适配层：本期覆盖的 API（_search、_cat、_cluster/health、GET /<index>、_doc）在 ES 7.x/8.x/9.x 字节级一致；其余写入/管理类操作经 `request` 透传，请求体语义由用户按服务端版本把握。
-- `search` 文本表格的 动态 `_source` 字段补至 15 列，显式列和返回的 hit fields 可超过该上限，宽文档用 `--json` 取原始响应；`--file` 模式的分页/排序由 DSL body 自带，`--size/--from/--sort` 不与其组合。
+- `search` 文本表格展示全部返回的顶层 `_source` 字段，宽文档可用 `--output tsv` 导出；`--file` 模式的分页/排序由 DSL body 自带，`--size/--from/--sort` 不与其组合。
 - `--compat` 不在客户端与服务端版本对账；不兼容时依赖服务端 406 按 raw 语义呈现。
 - 单次响应体上限 64MB；错误消息中的 body 截断 512 字符。
 - 大结果集需用户侧分页（`--size/--from`、search_after、scroll、PIT 等），`search` 仅做 size/from 分页，深度翻页用 `request` 自行组织。

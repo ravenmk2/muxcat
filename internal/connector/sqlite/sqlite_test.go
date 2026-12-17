@@ -457,18 +457,18 @@ func TestCTEWrite(t *testing.T) {
 
 func TestRouteSQL(t *testing.T) {
 	cases := map[string]bool{
-		"SELECT 1":                             true,
-		"-- c\nSELECT 1":                       true,
-		"(VALUES(1))":                          true,
-		"PRAGMA table_info(t)":                 true,
-		"INSERT INTO t VALUES(1) RETURNING id": true,
-		"update t set x = 1 returning x":       true,
-		"DELETE FROM t RETURNING id":           true,
-		"INSERT INTO t VALUES(1)":              false,
-		"CREATE TABLE t(id INTEGER)":           false,
-		// Documented limitation: the word "returning" inside a string
-		// literal trips the heuristic and routes to the query path.
-		"INSERT INTO t(name) VALUES('returning')": true,
+		"SELECT 1":                                     true,
+		"-- c\nSELECT 1":                               true,
+		"(VALUES(1))":                                  true,
+		"PRAGMA table_info(t)":                         true,
+		"INSERT INTO t VALUES(1) RETURNING id":         true,
+		"update t set x = 1 returning x":               true,
+		"DELETE FROM t RETURNING id":                   true,
+		"INSERT INTO t VALUES(1)":                      false,
+		"CREATE TABLE t(id INTEGER)":                   false,
+		"INSERT INTO t(name) VALUES('returning')":      false,
+		"REPLACE INTO t VALUES(1) RETURNING id":        true,
+		"UPDATE t SET [returning] = 1 /* returning */": false,
 		"": false,
 	}
 	for in, want := range cases {
@@ -497,14 +497,16 @@ func TestInsertReturningRoundTrip(t *testing.T) {
 		t.Fatalf("RETURNING row_count = %d, want 1", env.Data.RowCount)
 	}
 
-	// Documented limitation: 'returning' in a string literal routes to the
-	// query path; the statement still executes and reports zero rows.
-	out = queryOK(t, "INSERT INTO t(name) VALUES('returning')", "--json")
-	if err := json.Unmarshal([]byte(out), &env); err != nil {
-		t.Fatalf("invalid envelope: %v\n%s", err, out)
+	if _, err := runMuxcat(t, "sqlite", "query", "INSERT INTO t(name) VALUES('returning')", "--stream", "jsonl"); err == nil ||
+		output.ToError(err).Code != output.CodeUnsupportedOperation {
+		t.Fatalf("stream accepted a write without RETURNING: %v", err)
 	}
-	if env.Data.RowCount != 0 {
-		t.Fatalf("literal false positive row_count = %d, want 0", env.Data.RowCount)
+	out = queryOK(t, "INSERT INTO t(name) VALUES('returning')", "--json")
+	if !strings.Contains(out, `"rows_affected": 1`) {
+		t.Fatalf("missing affected rows: %s", out)
+	}
+	if got := queryOK(t, "REPLACE INTO t VALUES(2,'new') RETURNING id,name; -- done", "--stream", "jsonl"); got != "[2,\"new\"]\n" {
+		t.Fatalf("REPLACE RETURNING: %q", got)
 	}
 	if got := queryOK(t, "SELECT count(*) FROM t"); !strings.Contains(got, "2") {
 		t.Fatalf("both inserts should have executed: %q", got)
@@ -705,5 +707,42 @@ func TestDescribe(t *testing.T) {
 	if _, err := runMuxcat(t, "sqlite", "describe", "nope"); err == nil ||
 		output.ToError(err).Code != output.CodeQueryError {
 		t.Fatalf("describe nope: err=%v", err)
+	}
+}
+
+func TestGeneratedColumnMetadata(t *testing.T) {
+	addConn(t, "demo", setupEnv(t))
+	queryOK(t, `CREATE TABLE sqliteDemo(id INTEGER PRIMARY KEY AUTOINCREMENT,
+		v INTEGER AS (id+1), s TEXT AS (id||'!') STORED, extra TEXT)`)
+	out, err := runMuxcat(t, "sqlite", "tables", "--output", "tsv")
+	if err != nil || out != "name\ttype\nsqliteDemo\ttable\n" {
+		t.Fatalf("tables: %v %q", err, out)
+	}
+	out, err = runMuxcat(t, "sqlite", "describe", "SQLITEDEMO", "--output", "tsv")
+	want := "cid\tname\ttype\tnotnull\tdefault\tpk\thidden\n" +
+		"0\tid\tINTEGER\t0\t\t1\t0\n1\tv\tINTEGER\t0\t\t0\t2\n" +
+		"2\ts\tTEXT\t0\t\t0\t3\n3\textra\tTEXT\t0\t\t0\t0\n"
+	if err != nil || out != want {
+		t.Fatalf("describe: %v %q", err, out)
+	}
+	out, err = runMuxcat(t, "sqlite", "schema", "SQLITEDEMO")
+	if err != nil || !strings.Contains(out, "CREATE TABLE sqliteDemo") {
+		t.Fatalf("schema: %v %q", err, out)
+	}
+}
+
+func TestPrecisionAndDuplicateColumnNames(t *testing.T) {
+	addConn(t, "demo", setupEnv(t))
+	queryOK(t, "CREATE TABLE events(id INTEGER, ts TIMESTAMP)")
+	queryOK(t, "INSERT INTO events VALUES(9223372036854775807, '2025-01-02 03:04:05.123456789+05:30')")
+	const query = "SELECT id AS a, ts AS a FROM events; -- done"
+	const want = "a\ta\n9223372036854775807\t2025-01-02 03:04:05.123456789+05:30\n"
+	for _, flag := range []string{"--output", "--stream"} {
+		if got := queryOK(t, query, flag, "tsv"); got != want {
+			t.Fatalf("%s tsv: %q", flag, got)
+		}
+	}
+	if got := queryOK(t, query, "--stream", "jsonl"); got != "[9223372036854775807,\"2025-01-02T03:04:05.123456789+05:30\"]\n" {
+		t.Fatalf("jsonl: %q", got)
 	}
 }

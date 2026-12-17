@@ -13,7 +13,7 @@ var cellStyle = &output.CellStyle{
 	BinaryHex:      true,
 	AllBytesBinary: true,
 	DateLayout:     "2006-01-02",
-	TimeLayout:     "2006-01-02 15:04:05.999999",
+	TimeLayout:     "2006-01-02 15:04:05.999999999Z07:00",
 	Palette: &output.CellPalette{
 		Null:     lipgloss.NewStyle().Foreground(lipgloss.Color("8")).Italic(true),
 		Number:   lipgloss.NewStyle().Foreground(lipgloss.Color("6")),

@@ -74,8 +74,8 @@ JSON 响应中的大整数保留精度，包括命名空间的配额与配置数
 
 | 命令 | 参数 / flag | data 形状 |
 |---|---|---|
-| `nacos config get <dataId>` | `-g`、`--namespace`、`--no-highlight` | 文本模式裸输出内容（Bare），TTY 下按格式语法高亮（3.x 取服务端 contentType；2.x 按 dataId 后缀推断，推断不出再走 accurate 精确查询取服务端 type；`--no-highlight` 关闭；管道从不着色）；`--json` 为 `{dataId, group, namespace, type, content}` |
-| `nacos config ls` | `-g`（精确过滤）、`--data-id`（blur 过滤：裸词按 substring，支持 `*`/`?` 通配符；2.x 为客户端过滤，见"列表搜索选型"）、`--namespace`、`--limit` | 表格 dataId/group/type（type 为服务端记录的配置格式；TTY 下 DEFAULT_GROUP 置灰、type 按格式分色）；单页抓取（pageSize = limit，上限 500） |
+| `nacos config get <dataId>` | `-g`、`--namespace`、`--no-highlight` | 文本模式裸输出内容（Bare），TTY 下按格式语法高亮（3.x 取服务端 contentType；2.x 按 dataId 后缀推断，推断不出再走 accurate 精确查询取服务端 type；`--no-highlight` 关闭；管道保留原文及末尾换行，不追加换行）；`--json` 为 `{dataId, group, namespace, type, content}` |
+| `nacos config ls` | `-g`（精确过滤）、`--data-id`（blur 过滤：裸词按 substring，支持 `*`/`?` 通配符；2.x 为客户端过滤，见"列表搜索选型"）、`--namespace`、`--limit` | 表格 dataId/group/type（type 为服务端记录的配置格式；TTY 下 DEFAULT_GROUP 置灰、type 按格式分色）；按页抓取，筛选后应用行数限制 |
 | `nacos config publish <dataId>` | `--file <path\|->` 与 `--content <string>` 二选一（必填）、`--type`（text/json/yaml/...，空则由服务端按 dataId 后缀推断）、`-g`、`--namespace` | `{dataId, group, namespace, published: true}` + Message；readonly 守卫 |
 | `nacos config delete <dataId>` | `-g`、`--namespace` | `{dataId, group, namespace, deleted: true}` + Message；readonly 守卫 |
 | `nacos config watch <dataId>` | `-g`、`--namespace`、`--interval`（默认 5s，仅 3.x 生效） | 流式文本：先输出当前内容，内容变化时输出 `--- changed <ts> ---` + 新内容；Ctrl+C 优雅退出（码 0） |
@@ -88,9 +88,9 @@ namespace 组有别名 `ns`（如 `muxcat nacos ns ls`）。
 
 | 命令 | 说明 |
 |---|---|
-| `nacos service ls [--limit]` | 表格 service/group（2.x 的列表应答只有名字，group 列留空；TTY 下 DEFAULT_GROUP 置灰） |
+| `nacos service ls [-g GROUP] [--limit]` | 表格 service/group（2.x 使用默认组，显式指定组时补全 group 列，分组名形如 `GROUP@@service` 时拆成两列；TTY 下 DEFAULT_GROUP 置灰） |
 | `nacos service show <serviceName> [-g] [--namespace]` | 服务端 detail 原样（文本模式 pretty JSON + 语法高亮） |
-| `nacos instance ls <serviceName> [-g] [--namespace]` | 表格 ip/port/weight/healthy/enabled（TTY 下 healthy/enabled 绿/红着色） |
+| `nacos instance ls <serviceName> [-g] [--namespace]` | 表格 ip/port/weight/healthy/enabled（weight 保留原数值精度）（TTY 下 healthy/enabled 绿/红着色） |
 | `nacos namespace ls` | 表格 namespace/showName/quota/configCount（2.x 空 id 显示为 public） |
 | `nacos namespace create <namespaceId> [--name 显示名] [--desc 描述]` | 创建命名空间；id 即数据命令 `--namespace` 的寻址键，`--name` 缺省等于 id；readonly 守卫 |
 | `nacos namespace update <namespaceId> [--name 新名] [--desc 新描述]` | 更新命名空间；服务端每次更新都要求显示名，`--name` 缺省时自动沿用当前值；readonly 守卫 |
@@ -113,6 +113,6 @@ namespace 组有别名 `ns`（如 `muxcat nacos ns ls`）。
 - 3.x 无 HTTP 长轮询端点，`config watch` 在 3.x 降级为 `--interval` 轮询比对 md5（非推送，最短有效间隔受服务端负载影响）。
 - 2.x 老版本（< 2.2）未验证；v2 config 端点缺失时自动兜底 v1，但更老版本的其他行为差异未覆盖。
 - Nacos 2.4+ 与 3.x 默认无账号（首次启动需在 console 初始化管理员），在此之前带凭据的 `conn test` 会 `AUTH_FAILED`；2.x 关闭鉴权、3.x client 面只读端点可匿名使用。
-- `config ls` / `service ls` 只取单页（pageSize 上限 500，配 `--limit`），不做全量翻页。
+- `config ls` / `service ls` 自动翻页，每页最多 500 条。`--limit 0` 读取所有匹配项，超过限制时标记 `meta.truncated`。后续页出错时保留先前结果并以非零状态退出。
 - 单次响应体上限 64MB；错误消息中的 body 截断 512 字符。
 - TLS 由 url scheme 决定，不支持自定义 CA / 跳过证书校验（后续迭代按需加）。

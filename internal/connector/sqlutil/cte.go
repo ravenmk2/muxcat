@@ -12,6 +12,50 @@ const (
 	openObserve
 )
 
+// PostgresKeyword skips leading parentheses and nested SQL comments.
+func PostgresKeyword(sql string) string {
+	s := cteScanner{sql, Postgres}
+	for {
+		if token := s.next(); token != "(" {
+			return token
+		}
+	}
+}
+
+// PostgresWriteReturnsRows handles plain DML with the same rules used
+// for the outer write in a WITH statement.
+func PostgresWriteReturnsRows(sql string) bool {
+	s := cteScanner{sql, Postgres}
+	_, rows := s.routeWrite(sql)
+	return rows
+}
+
+// SQLiteStatement removes empty statements after the last terminator.
+// go-sqlite3 otherwise treats a trailing comment as an empty result set.
+// Keep the batch intact, including semicolons in trigger bodies. The bool
+// reports a RETURNING keyword outside quotes and comments.
+func SQLiteStatement(sql string) (string, bool) {
+	s := cteScanner{sql, SQLite}
+	end := 0
+	returning := false
+	for token := s.next(); token != ""; token = s.next() {
+		if token == ";" {
+			if end == 0 {
+				end = len(sql) - len(s.text)
+			}
+			continue
+		}
+		end = 0
+		if token == "RETURNING" {
+			returning = true
+		}
+	}
+	if end != 0 {
+		sql = sql[:end]
+	}
+	return sql, returning
+}
+
 // RouteCTE returns the SQL to execute and whether it produces rows. Keep
 // the query path for unknown syntax and batches. This is a routing hint,
 // not a readonly check: a CTE inside a SELECT can itself modify data.

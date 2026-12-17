@@ -144,13 +144,10 @@ func TestDocsTable(t *testing.T) {
 		{{Key: "_id", Value: oid1}, {Key: "name", Value: "a"}, {Key: "age", Value: int32(30)}, {Key: "tags", Value: bson.A{"x"}}},
 		{{Key: "_id", Value: oid2}, {Key: "name", Value: "b"}, {Key: "active", Value: true}, {Key: "score", Value: 9.5}},
 	}
-	columns, rows, extra := docsTable(docs)
+	columns, rows := docsTable(docs)
 	want := []string{"_id", "name", "age", "tags", "active", "score"}
 	if strings.Join(columns, ",") != strings.Join(want, ",") {
 		t.Fatalf("columns = %v, want %v", columns, want)
-	}
-	if extra != 0 {
-		t.Fatalf("extra = %d, want 0", extra)
 	}
 	if rows[0][0] != oid1.Hex() || rows[0][1] != "a" || rows[0][2] != "30" ||
 		rows[0][3] != `["x"]` || rows[0][4] != "" || rows[0][5] != "" {
@@ -160,23 +157,22 @@ func TestDocsTable(t *testing.T) {
 		t.Fatalf("row1 = %v", rows[1])
 	}
 
-	// A document without _id drops the _id column.
-	columns, _, _ = docsTable([]bson.D{
+	columns, rows = docsTable([]bson.D{
 		{{Key: "_id", Value: oid1}},
 		{{Key: "name", Value: "x"}},
+		{{Key: "_id", Value: nil}},
 	})
-	if columns[0] == "_id" {
-		t.Fatalf("_id column should be dropped when not in every doc: %v", columns)
+	if strings.Join(columns, ",") != "_id,name" || rows[0][0] != oid1.Hex() || rows[1][0] != "" || rows[2][0] != "null" {
+		t.Fatalf("sparse _id: %v, %v", columns, rows)
 	}
 
-	// The column cap drops extra fields.
 	wide := bson.D{{Key: "_id", Value: oid1}}
-	for i := 0; i < maxDocColumns+5; i++ {
+	for i := 0; i < 20; i++ {
 		wide = append(wide, bson.E{Key: "f" + strings.Repeat("x", i+1), Value: int32(i)})
 	}
-	columns, _, extra = docsTable([]bson.D{wide})
-	if len(columns) != maxDocColumns+1 || extra != 5 {
-		t.Fatalf("cap: columns=%d extra=%d", len(columns), extra)
+	columns, rows = docsTable([]bson.D{wide})
+	if len(columns) != 21 || rows[0][20] != "19" {
+		t.Fatalf("wide result: %v %v", columns, rows)
 	}
 }
 
@@ -206,6 +202,23 @@ func TestCellString(t *testing.T) {
 	}
 }
 
+func TestNestedProjectionHeaders(t *testing.T) {
+	selected := projectionFields(bson.D{
+		{Key: "details.name", Value: int32(1)},
+		{Key: "details.n", Value: int32(1)},
+		{Key: "other.name", Value: true},
+		{Key: "excluded", Value: false},
+	})
+	columns, rows := docsTable([]bson.D{
+		{{Key: "details", Value: bson.D{{Key: "n", Value: int64(9007199254740993)}}}},
+		{{Key: "_id", Value: int32(2)}},
+	}, selected...)
+	if strings.Join(columns, ",") != "_id,details,other" || rows[0][0] != "" ||
+		rows[0][1] != `{"n":9007199254740993}` || rows[0][2] != "null" || rows[1][1] != "null" {
+		t.Fatalf("nested projection: %v %v", columns, rows)
+	}
+}
+
 // renderTestCmd builds a bare command with the output flags renderDocs
 // needs, writing to a buffer.
 func renderTestCmd(jsonOut bool) (*cobra.Command, *bytes.Buffer) {
@@ -217,21 +230,6 @@ func renderTestCmd(jsonOut bool) (*cobra.Command, *bytes.Buffer) {
 	buf := &bytes.Buffer{}
 	cmd.SetOut(buf)
 	return cmd, buf
-}
-
-func TestDocsMessage(t *testing.T) {
-	if got := docsMessage(2, false, 0); got != "2 documents" {
-		t.Fatalf("plain: %q", got)
-	}
-	if got := docsMessage(1000, true, 0); got != "1000 documents (truncated)" {
-		t.Fatalf("truncated: %q", got)
-	}
-	if got := docsMessage(3, false, 4); got != "3 documents, +4 more fields, use --json" {
-		t.Fatalf("capped: %q", got)
-	}
-	if got := docsMessage(3, true, 4); got != "3 documents (truncated), +4 more fields, use --json" {
-		t.Fatalf("truncated+capped: %q", got)
-	}
 }
 
 func TestRenderDocs(t *testing.T) {

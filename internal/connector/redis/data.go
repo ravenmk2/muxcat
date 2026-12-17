@@ -135,6 +135,8 @@ read commands only, dangerous commands (FLUSHALL, CONFIG SET, ...)
 require a connection with allowDangerous, and SELECT is always blocked
 — pass --db n instead (each invocation uses its own connection).
 CONFIG GET masks non-empty requirepass and masterauth values as ***.
+Map keys are kept in full. Binary keys use ~hex: or ~base64: and
+a leading ~ in a text key is doubled. Non-finite doubles use strings.
 
 Flags must come before positional arguments; everything after the
 command name is passed through (negative arguments like 0 -1 work).`,
@@ -256,7 +258,8 @@ func newSetCmd() *cobra.Command {
 		Use:   "set <key> [value]",
 		Short: "Set a key (OK, or null when the --nx/--xx condition is not met)",
 		Long: `Set a key. The value comes from the positional argument, or from
---file (binary-safe; "-" reads stdin). Counts as a write: readonly
+--file (binary-safe; "-" reads stdin). TTL must be a nonnegative
+whole number of milliseconds. Counts as a write: readonly
 connections reject it.`,
 		Args: cobra.RangeArgs(1, 2),
 		Example: `  muxcat redis set mykey hello
@@ -266,6 +269,10 @@ connections reject it.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			nx, xx := cli.FlagBool(cmd, "nx"), cli.FlagBool(cmd, "xx")
+			ttl, _ := cmd.Flags().GetDuration("ttl")
+			if ttl < 0 || ttl%time.Millisecond != 0 {
+				return output.NewError(output.CodeMissingArgument, "--ttl must be a nonnegative whole number of milliseconds", "")
+			}
 			if nx && xx {
 				return output.NewError(output.CodeMissingArgument,
 					"--nx and --xx are mutually exclusive", "")
@@ -284,7 +291,7 @@ connections reject it.`,
 						"--file - reads the value from stdin, but stdin is a terminal",
 						"pipe the value in, or pass a file path")
 				}
-				raw, err := io.ReadAll(os.Stdin)
+				raw, err := io.ReadAll(cmd.InOrStdin())
 				if err != nil {
 					return output.NewError(output.CodeMissingArgument,
 						"cannot read value from stdin: "+err.Error(), "")
@@ -315,7 +322,6 @@ connections reject it.`,
 			defer cancel()
 			defer func() { _ = client.Close() }()
 
-			ttl, _ := cmd.Flags().GetDuration("ttl")
 			mode := ""
 			if nx {
 				mode = "NX"
@@ -415,7 +421,9 @@ Default mode iterates to completion, capped by --limit (meta.truncated
 tells you the scan stopped early). With --cursor n it runs exactly one
 round from that cursor and returns the next cursor in the envelope's
 meta.cursor (0 means the iteration is complete); cursors are valid
-across invocations but carry no snapshot semantics.`,
+across invocations but carry no snapshot semantics. A round exceeding
+--limit fails so you can repeat the same cursor with --limit 0.
+Binary keys use ~hex: and a leading ~ in a text key is doubled.`,
 		Args: cobra.MaximumNArgs(1),
 		Example: `  muxcat redis scan 'user:*' --limit 20
   muxcat redis scan --type hash --count 500
@@ -466,13 +474,15 @@ across invocations but carry no snapshot semantics.`,
 				if err != nil {
 					return classifyScanErr(err, keyType)
 				}
+				if limit := cli.FlagLimit(cmd); limit > 0 && len(batch) > limit {
+					return output.NewError(output.CodeQueryError, "SCAN returned more keys than --limit",
+						fmt.Sprintf("retry with --cursor %d --limit 0 to keep the entire batch", cursor))
+				}
 				rows := make([][]any, 0, len(batch))
 				for _, k := range batch {
-					rows = append(rows, []any{k})
+					rows = append(rows, []any{renderIdentifier(k, "hex")})
 				}
-				var trunc bool
-				rows, trunc = output.ApplyLimit(rows, cli.FlagLimit(cmd))
-				m := meta(cfg, conn, name, start, trunc)
+				m := meta(cfg, conn, name, start, false)
 				m.Cursor = &next
 				return cli.RenderResult(cmd, &output.Result{
 					Columns: []string{"key"},
@@ -496,7 +506,7 @@ across invocations but carry no snapshot semantics.`,
 						truncated = true
 						break scan
 					}
-					rows = append(rows, []any{k})
+					rows = append(rows, []any{renderIdentifier(k, "hex")})
 				}
 				if cursor == 0 {
 					break
@@ -564,13 +574,11 @@ func newTTLCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			ms := cli.FlagBool(cmd, "ms")
-			if ms {
-				err = guardCommand(conn, "PTTL")
-			} else {
-				err = guardCommand(conn, "TTL")
+			verb := "TTL"
+			if cli.FlagBool(cmd, "ms") {
+				verb = "PTTL"
 			}
-			if err != nil {
+			if err := guardCommand(conn, verb); err != nil {
 				return err
 			}
 			ctx, cancel, client, err := dial(cmd, cfg, conn)
@@ -580,24 +588,11 @@ func newTTLCmd() *cobra.Command {
 			defer cancel()
 			defer func() { _ = client.Close() }()
 
-			var d time.Duration
-			if ms {
-				d, err = client.PTTL(ctx, args[0]).Result()
-			} else {
-				d, err = client.TTL(ctx, args[0]).Result()
-			}
+			// Redis returns int64 seconds or milliseconds, whose range is
+			// larger than the nanoseconds used by go-redis DurationCmd.
+			value, err := client.Do(ctx, verb, args[0]).Int64()
 			if err != nil {
 				return classifyErr(err, "ttl failed")
-			}
-			// go-redis passes the -1/-2 sentinels through unscaled.
-			var value int64
-			switch {
-			case d < 0:
-				value = int64(d)
-			case ms:
-				value = d.Milliseconds()
-			default:
-				value = int64(d / time.Second)
 			}
 			return cli.RenderResult(cmd, &output.Result{
 				Value: map[string]any{"value": value},
@@ -769,7 +764,9 @@ func newHGetAllCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "hgetall <key>",
 		Short: "Get all fields and values of a hash (sorted by field)",
-		Args:  cli.ExactArgs(1, "<key>", "key"),
+		Long: `Return full field names. Binary fields use ~hex: or ~base64:
+and a leading ~ in a text field is doubled. --max-bytes caps values.`,
+		Args: cli.ExactArgs(1, "<key>", "key"),
 		Example: `  muxcat redis hgetall user:42
   muxcat redis hgetall user:42 --limit 50 --json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -806,7 +803,7 @@ func newHGetAllCmd() *cobra.Command {
 			for _, f := range fields {
 				v, tr := renderString(m[f], binary, maxBytes)
 				truncated = truncated || tr
-				rows = append(rows, []any{f, v})
+				rows = append(rows, []any{renderIdentifier(f, binary), v})
 			}
 			var rowTrunc bool
 			rows, rowTrunc = output.ApplyLimit(rows, cli.FlagLimit(cmd))
@@ -827,7 +824,7 @@ func newLRangeCmd() *cobra.Command {
 		Short: "Get a range of list elements (index column = start + offset)",
 		Args:  cli.ExactArgs(3, "<key> <start> <stop>", "key", "start", "stop"),
 		Example: `  muxcat redis lrange queue 0 -1
-  muxcat redis lrange queue 0 9 --json`,
+  muxcat redis lrange --json queue 0 9`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			startIdx, err := parseIntArg(cmd, "start", args[1])
@@ -939,9 +936,10 @@ func newZRangeCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "zrange <key> <start> <stop>",
 		Short: "Get a range of sorted set members with scores",
+		Long:  "Return sorted set members with scores. Infinite scores are strings (+Inf or -Inf) in JSON.",
 		Args:  cli.ExactArgs(3, "<key> <start> <stop>", "key", "start", "stop"),
 		Example: `  muxcat redis zrange board 0 9
-  muxcat redis zrange board 0 -1 --rev --json`,
+  muxcat redis zrange --rev --json board 0 -1`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			startIdx, err := parseIntArg(cmd, "start", args[1])
@@ -990,7 +988,7 @@ func newZRangeCmd() *cobra.Command {
 			for _, z := range zs {
 				rv, tr := renderString(fmt.Sprint(z.Member), binary, maxBytes)
 				truncated = truncated || tr
-				rows = append(rows, []any{rv, z.Score})
+				rows = append(rows, []any{rv, renderDouble(z.Score)})
 			}
 			var rowTrunc bool
 			rows, rowTrunc = output.ApplyLimit(rows, cli.FlagLimit(cmd))
@@ -1015,7 +1013,8 @@ func newEvalCmd() *cobra.Command {
 		Short: "Run a Lua script (from an argument or --file; counts as a write)",
 		Long: `Run a Lua script (EVAL). The script comes from the positional
 argument or --file; --key entries map to KEYS[] and --arg entries to
-ARGV[], both repeatable and order-preserving. Counts as a write:
+ARGV[], both repeatable and order-preserving. Map keys use the same
+lossless encoding as exec. Non-finite doubles use strings. Counts as a write:
 readonly connections reject it.`,
 		Args: cobra.MaximumNArgs(1),
 		Example: `  muxcat redis eval "return redis.call('GET', KEYS[1])" --key mykey

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -24,6 +25,22 @@ func invoke(t *testing.T, args ...string) (int, string, string) {
 		code = exitError(cmd, err)
 	}
 	return code, out.String(), stderr.String()
+}
+
+func TestConfiguredRowLimitIsExact(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("MUXCAT_HOME", dir)
+	for _, literal := range []string{"9007199254740993", "9223372036854775807", "9223372036854775808"} {
+		data := []byte(`{"version":1,"props":{"defaults":{"limit":` + literal + `}}}`)
+		if err := os.WriteFile(filepath.Join(dir, "config.json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		want, err := strconv.Atoi(literal)
+		d := loadDefaults()
+		if d.hasLimit != (err == nil) || (d.hasLimit && d.limit != want) {
+			t.Fatalf("limit %s: got %d, hasLimit=%v", literal, d.limit, d.hasLimit)
+		}
+	}
 }
 
 func TestFailureMode(t *testing.T) {

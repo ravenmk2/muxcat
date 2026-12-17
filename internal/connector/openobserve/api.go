@@ -107,7 +107,7 @@ func listEntries(spec map[string]any, keyword string) []apiEntry {
 func newApiDocLsCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "ls",
-		Short: "List endpoints of the server's OpenAPI spec",
+		Short: "List endpoints of the server's OpenAPI spec, capped by --limit",
 		Args:  cobra.NoArgs,
 		Example: `  muxcat openobserve apidoc ls
   muxcat openobserve apidoc ls --keyword search --json`,
@@ -118,11 +118,15 @@ func newApiDocLsCmd() *cobra.Command {
 				return err
 			}
 			entries := listEntries(spec, cli.FlagString(cmd, "keyword"))
+			limit := cli.FlagLimit(cmd)
+			truncated := limit > 0 && len(entries) > limit
+			if truncated {
+				entries = entries[:limit]
+			}
 			rows := make([][]any, 0, len(entries))
 			for _, e := range entries {
 				rows = append(rows, []any{e.Method, e.Path, e.Summary})
 			}
-			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
 			return cli.RenderResult(cmd, &output.Result{
 				Columns:  []string{"method", "path", "summary"},
 				Rows:     rows,

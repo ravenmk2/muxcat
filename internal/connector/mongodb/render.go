@@ -3,7 +3,6 @@ package mongodb
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,114 +14,71 @@ import (
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
-// maxDocColumns caps the document columns in the table rendering; wider
-// documents should be read via --json.
-const maxDocColumns = 15
-
-// renderDocs renders find/aggregate results: a table of _id plus the
-// union of top-level fields for text modes, relaxed Extended JSON
-// documents for --json.
+// renderDocs builds only the representation requested by the caller. A
+// sparse result can have many more distinct columns than values per row.
 func renderDocs(cmd *cobra.Command, connName string, docs []bson.D, truncated bool, start time.Time, selected ...string) error {
-	columns, rows, extra := docsTable(docs, selected...)
-	jsonDocs := make([]any, 0, len(docs))
-	for _, d := range docs {
-		v, err := relaxedJSON(d)
-		if err != nil {
-			return output.NewError(output.CodeGeneral, "failed to encode a result document: "+err.Error(), "")
+	result := &output.Result{}
+	if cli.JSONMode(cmd) {
+		jsonDocs := make([]any, 0, len(docs))
+		for _, d := range docs {
+			v, err := relaxedJSON(d)
+			if err != nil {
+				return output.NewError(output.CodeGeneral, "failed to encode a result document: "+err.Error(), "")
+			}
+			jsonDocs = append(jsonDocs, v)
 		}
-		jsonDocs = append(jsonDocs, v)
+		result.JSONData = jsonDocs
+	} else {
+		result.Columns, result.Rows = docsTable(docs, selected...)
 	}
-	message := docsMessage(len(docs), truncated, extra)
-	return cli.RenderResult(cmd, &output.Result{
-		Columns:  columns,
-		Rows:     rows,
-		Message:  message,
-		JSONData: jsonDocs,
-	}, meta(connName, start, truncated))
+	return cli.RenderResult(cmd, result, meta(connName, start, truncated))
 }
 
-// docsMessage builds the result message: "N documents", with truncation
-// and column-cap notes.
-func docsMessage(n int, truncated bool, extra int) string {
-	msg := fmt.Sprintf("%d documents", n)
-	if truncated {
-		msg += " (truncated)"
-	}
-	if extra > 0 {
-		msg += fmt.Sprintf(", +%d more fields, use --json", extra)
-	}
-	return msg
-}
-
-// docsTable flattens documents into table columns and rows: _id first
-// when present in every document, then the union of the remaining
-// top-level fields in first-appearance order (capped at maxDocColumns;
-// extra reports how many fields were dropped). Scalar values render
-// directly, composites as compact Extended JSON strings, missing fields
-// as empty cells.
-func docsTable(docs []bson.D, selected ...string) (columns []string, rows [][]any, extra int) {
-	hasID := len(docs) > 0
+// docsTable preserves explicit projections, then appends every other
+// top-level field in first-seen order. A sparse _id goes first as usual.
+func docsTable(docs []bson.D, selected ...string) (columns []string, rows [][]any) {
+	columns = []string{}
 	seen := map[string]bool{}
-	fields := []string{}
-	for _, key := range selected {
+	add := func(key string) {
 		if key != "_id" && !seen[key] {
-			seen[key] = true
-			fields = append(fields, key)
+			columns = append(columns, key)
 		}
+		seen[key] = true
 	}
-	explicitCount := len(fields)
+	for _, key := range selected {
+		add(key)
+	}
+	explicit := len(columns)
+	explicitID := seen["_id"]
 	for _, d := range docs {
-		docHasID := false
 		for _, e := range d {
-			if e.Key == "_id" {
-				docHasID = true
-				continue
-			}
-			if !seen[e.Key] {
-				seen[e.Key] = true
-				fields = append(fields, e.Key)
-			}
-		}
-		if !docHasID {
-			hasID = false
+			add(e.Key)
 		}
 	}
-	if slices.Contains(selected, "_id") {
-		hasID = true
-	}
-	capFields := max(maxDocColumns, explicitCount)
-	extra = 0
-	if len(fields) > capFields {
-		extra = len(fields) - capFields
-		fields = fields[:capFields]
-	}
-	columns = fields
-	if hasID {
-		columns = append([]string{"_id"}, fields...)
+	if seen["_id"] {
+		columns = append([]string{"_id"}, columns...)
+		explicit++
 	}
 
 	rows = make([][]any, 0, len(docs))
 	for _, d := range docs {
-		vals := map[string]any{}
+		vals := make(map[string]any, len(d))
 		for _, e := range d {
 			vals[e.Key] = e.Value
 		}
-		row := make([]any, 0, len(columns))
-		if hasID {
-			row = append(row, docCell(vals["_id"]))
-		}
-		for i, f := range fields {
-			if v, ok := vals[f]; ok {
-				row = append(row, docCell(v))
-			} else if i < explicitCount {
-				row = append(row, "null")
+		row := make([]any, len(columns))
+		for i, name := range columns {
+			if v, ok := vals[name]; ok {
+				row[i] = docCell(v)
+			} else if i < explicit && (name != "_id" || explicitID) {
+				row[i] = "null"
 			} else {
-				row = append(row, "")
+				row[i] = ""
 			}
 		}
 		rows = append(rows, row)
 	}
-	return columns, rows, extra
+	return columns, rows
 }
 
 // docCell renders a document value for a table cell: scalars via

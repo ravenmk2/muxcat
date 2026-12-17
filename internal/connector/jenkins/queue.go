@@ -28,7 +28,7 @@ an executor, why they are waiting, and for how long.`,
 func newQueueLsCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "ls",
-		Short: "List queued items (GET /queue/api/json)",
+		Short: "List queued items by task full name or name",
 		Args:  cobra.NoArgs,
 		Example: `  muxcat jenkins queue ls
   muxcat jenkins queue ls --json`,
@@ -39,7 +39,7 @@ func newQueueLsCmd() *cobra.Command {
 				return err
 			}
 			resp, err := cl.do(cmd.Context(), "GET",
-				"/queue/api/json?tree=items[id,task[fullName,url],why,blocked,buildable,stuck,inQueueSince]", nil)
+				"/queue/api/json?tree=items[id,task[fullName,name,url],why,blocked,buildable,stuck,inQueueSince]", nil)
 			if err != nil {
 				return err
 			}
@@ -58,6 +58,9 @@ func newQueueLsCmd() *cobra.Command {
 						job := ""
 						if task, ok := q["task"].(map[string]any); ok {
 							job = str(task["fullName"])
+							if job == "" {
+								job = str(task["name"])
+							}
 						}
 						rows = append(rows, []any{
 							q["id"], job, str(q["why"]),

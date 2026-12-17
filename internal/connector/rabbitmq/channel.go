@@ -60,8 +60,8 @@ func newChannelLsCmd() *cobra.Command {
 				rows = append(rows, []any{
 					str(ch["name"]), str(ch["vhost"]), str(ch["user"]),
 					str(ch["state"]), mode,
-					numOf(ch["messages_unacknowledged"]), numOf(ch["prefetch_count"]),
-					numOf(ch["consumer_count"]),
+					ch["messages_unacknowledged"], ch["prefetch_count"],
+					ch["consumer_count"],
 				})
 			}
 			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))

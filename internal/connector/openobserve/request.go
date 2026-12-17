@@ -1,7 +1,6 @@
 package openobserve
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -11,7 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
-	"github.com/ravenmk2/muxcat/internal/jsonutil"
+	"github.com/ravenmk2/muxcat/internal/connector/httpclient"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
@@ -41,7 +40,8 @@ connections only GET/HEAD are allowed.
 
 Discover available endpoints from the server's OpenAPI spec first:
   muxcat o2 apidoc ls [--keyword k]   # list endpoints (method, path, summary)
-  muxcat o2 apidoc show <path>        # show one endpoint's spec fragment`,
+  muxcat o2 apidoc show <path>        # show one endpoint's spec fragment
+With --json, non-UTF-8 bodies use base64 and include body_encoding.`,
 		Args: cli.ExactArgs(2, "<method> <path>", "method", "path"),
 		Example: `  muxcat openobserve request GET /api/default/streams
   muxcat openobserve request POST /api/default/app_logs/_json --file logs.json
@@ -82,15 +82,8 @@ Discover available endpoints from the server's OpenAPI spec first:
 				return err
 			}
 
-			data := map[string]any{
-				"status":  resp.status,
-				"headers": resp.headers,
-				"body":    decodeResponseBody(resp.headers, resp.body),
-			}
-			return cli.RenderResult(cmd, &output.Result{
-				Value:    textResponse(resp),
-				JSONData: data,
-			}, meta(name, start, false))
+			result := httpclient.RawResult(resp.status, resp.headers, resp.body, cli.JSONMode(cmd))
+			return cli.RenderResult(cmd, result, meta(name, start, false))
 		},
 	}
 	c.Flags().String("file", "", "read the request body from a file (- reads stdin)")
@@ -108,7 +101,7 @@ func resolveBody(cmd *cobra.Command) ([]byte, error) {
 				"--file - reads the request body from stdin, but stdin is a terminal",
 				"pipe the body in, or pass a file path")
 		}
-		raw, err := io.ReadAll(os.Stdin)
+		raw, err := io.ReadAll(cmd.InOrStdin())
 		if err != nil {
 			return nil, output.NewError(output.CodeGeneral,
 				"cannot read request body from stdin: "+err.Error(), "")
@@ -124,34 +117,4 @@ func resolveBody(cmd *cobra.Command) ([]byte, error) {
 	default:
 		return nil, nil
 	}
-}
-
-// decodeResponseBody parses the body as JSON when the content type says so,
-// otherwise keeps it as a string.
-func decodeResponseBody(headers map[string]string, raw []byte) any {
-	ct := headers["Content-Type"]
-	if strings.Contains(ct, "json") {
-		var v any
-		if err := jsonutil.Unmarshal(raw, &v); err == nil {
-			return v
-		}
-	}
-	return string(raw)
-}
-
-// textResponse renders the passthrough result for text modes: a status line
-// followed by the body (pretty-printed when JSON).
-func textResponse(resp *response) string {
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "HTTP %d", resp.status)
-	if len(resp.body) > 0 {
-		sb.WriteString("\n")
-		v := decodeResponseBody(resp.headers, resp.body)
-		if s, ok := v.(string); ok {
-			sb.WriteString(s)
-		} else if b, err := json.MarshalIndent(v, "", "  "); err == nil {
-			sb.Write(b)
-		}
-	}
-	return sb.String()
 }

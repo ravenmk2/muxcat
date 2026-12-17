@@ -2,6 +2,7 @@ package amqp
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"time"
 
@@ -103,10 +104,9 @@ type Session interface {
 	Bind(ctx context.Context, exchange, queue, routingKey string, args map[string]any) (string, error)
 	Unbind(ctx context.Context, exchange, queue, routingKey string) error
 	Publish(ctx context.Context, exchange, routingKey string, msg Outgoing) (PublishOutcome, error)
-	// Get pulls a single message and settles it with mode
-	// (peek|ack|reject) while its consumer/link is still open;
+	// Get keeps the delivery open for settlement until Session.Close.
 	// (nil, nil) means the queue is empty.
-	Get(ctx context.Context, queue, mode string) (DeliveryContext, error)
+	Get(ctx context.Context, queue string) (DeliveryContext, error)
 	NewReceiver(ctx context.Context, queue string) (Receiver, error)
 	// ServerInfo reports the broker product and version learned at
 	// handshake; either may be "".
@@ -166,11 +166,15 @@ func validateProps(props map[string]any) error {
 			}
 		case "timestamp":
 			switch v := v.(type) {
-			case int64, float64: // unix seconds
+			case int64:
+			case float64:
+				if float64(int64(v)) != v {
+					return output.NewError(output.CodeConfigInvalid, "fractional Unix seconds require an RFC 3339 timestamp", "")
+				}
 			case string: // RFC 3339
 				if _, err := time.Parse(time.RFC3339, v); err != nil {
 					return output.NewError(output.CodeConfigInvalid,
-						"--props timestamp must be unix seconds or an RFC 3339 string: "+v, "")
+						"--props timestamp must be unix seconds or an RFC 3339 string", "")
 				}
 			default:
 				return output.NewError(output.CodeConfigInvalid,
@@ -183,6 +187,32 @@ func validateProps(props map[string]any) error {
 						"--props "+k+" must be a string", "")
 				}
 			}
+		}
+	}
+	return nil
+}
+
+func validateWireProps(props map[string]any, protocol string) error {
+	if err := validateProps(props); err != nil {
+		return err
+	}
+	if exp, ok := props["expiration"].(string); ok {
+		ms, err := strconv.ParseUint(exp, 10, 63)
+		if err != nil {
+			return output.NewError(output.CodeConfigInvalid, "expiration requires a nonnegative integer millisecond string", "")
+		}
+		// The 1.0 driver omits zero TTL and serializes nonzero TTL as uint32.
+		if protocol == Protocol10 && (ms == 0 || ms > 1<<32-1) {
+			return output.NewError(output.CodeConfigInvalid, "AMQP 1.0 expiration must be 1..4294967295 milliseconds", "")
+		}
+	}
+	if t, ok := propTime(props); ok {
+		unit := time.Millisecond
+		if protocol == Protocol091 {
+			unit = time.Second
+		}
+		if t.Year() < 1 || t.Year() > 9999 || t.IsZero() || t.Nanosecond()%int(unit) != 0 || (protocol == Protocol091 && t.Unix() < 0) {
+			return output.NewError(output.CodeConfigInvalid, "timestamp outside the supported range or precision", "use whole seconds on 0.9.1 or milliseconds on 1.0")
 		}
 	}
 	return nil
@@ -219,9 +249,13 @@ func parseHeaders(raw string) (map[string]string, error) {
 		k, v, ok := strings.Cut(pair, "=")
 		if !ok || strings.TrimSpace(k) == "" {
 			return nil, output.NewError(output.CodeConfigInvalid,
-				"invalid --headers entry: "+pair, "expected comma-separated k=v pairs, e.g. tenant=eu,trace=1")
+				"invalid --headers entry", "expected comma-separated k=v pairs, e.g. tenant=eu,trace=1")
 		}
-		out[strings.TrimSpace(k)] = v
+		k = strings.TrimSpace(k)
+		if _, exists := out[k]; exists {
+			return nil, output.NewError(output.CodeConfigInvalid, "duplicate --headers key", "provide each key once")
+		}
+		out[k] = v
 	}
 	return out, nil
 }

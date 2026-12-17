@@ -32,7 +32,7 @@ UNION ALL SELECT NULL`
 		t.Fatalf("unexpected JSONL values: %q", got)
 	}
 	for _, flag := range []string{"--output", "--stream"} {
-		if got := queryOK(t, sql, flag, "tsv"); got != "value\n0x80FF\n0x6F6B\nok\n0x\n\nNULL\n" {
+		if got := queryOK(t, sql, flag, "tsv"); got != "value\n0x80FF\n0x6F6B\nok\n0x\n\"\"\nNULL\n" {
 			t.Fatalf("%s tsv: %q", flag, got)
 		}
 	}
@@ -66,5 +66,24 @@ func TestStreamAndPreflight(t *testing.T) {
 	}
 	if _, err := runMuxcat(t, "sqlite", "query", sql, "--stream", "jsonl", "--json"); err == nil {
 		t.Fatal("accepted conflicting formats")
+	}
+}
+
+func TestJSONExceptionalSQLValues(t *testing.T) {
+	addConn(t, "demo", setupEnv(t))
+	const sql = "SELECT CAST(X'61FF' AS TEXT), 1e999, -1e999, 1.25"
+	want := []any{"0x61FF", "+Inf", "-Inf", 1.25}
+	var env struct {
+		Data struct{ Rows [][]any }
+	}
+	if err := json.Unmarshal([]byte(queryOK(t, sql, "--json")), &env); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(env.Data.Rows, [][]any{want}) {
+		t.Fatalf("JSON rows = %#v", env.Data.Rows)
+	}
+	var row []any
+	if err := json.Unmarshal([]byte(queryOK(t, sql, "--stream", "jsonl")), &row); err != nil || !reflect.DeepEqual(row, want) {
+		t.Fatalf("JSONL row = %#v, err = %v", row, err)
 	}
 }

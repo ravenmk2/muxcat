@@ -2,10 +2,9 @@ package nacos
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -75,7 +74,7 @@ func (a apiV2) configGet(ctx context.Context, dataID, group, namespace string) (
 		return s, "", nil
 	}
 	return "", "", output.NewError(output.CodeQueryError,
-		"unexpected config get response: "+truncate(string(r.body), 512), "")
+		"unexpected config get response", "")
 }
 
 // writeOK interprets a publish/delete response: the v2 envelope
@@ -148,7 +147,7 @@ func (a apiV2) configDelete(ctx context.Context, dataID, group, namespace string
 	return writeOK(r.body)
 }
 
-func (a apiV2) configList(ctx context.Context, dataID, group, namespace string, pageNo, pageSize int) (*configPage, error) {
+func (a apiV2) configList(ctx context.Context, dataID, group, namespace string, pageNo, pageSize int) (*listPage, error) {
 	// The accurate search is the only 2.x list flavor that reliably
 	// populates the item type — older servers (verified on 2.2.0) answer
 	// blur items with a null type. The dataId filter is therefore applied
@@ -172,23 +171,9 @@ func (a apiV2) configList(ctx context.Context, dataID, group, namespace string, 
 	m, ok := v.(map[string]any)
 	if !ok {
 		return nil, output.NewError(output.CodeQueryError,
-			"unexpected config list response: "+truncate(string(r.body), 512), "")
+			"unexpected config list response", "")
 	}
-	page := &configPage{Total: intOf(m, "totalCount", "total")}
-	pattern := blurPattern(dataID)
-	for _, it := range itemsOf(m) {
-		id := strOf(it, "dataId")
-		if pattern != "" && !wildcardMatch(pattern, id) {
-			continue
-		}
-		page.Items = append(page.Items, configItem{
-			DataID:    id,
-			Group:     strOf(it, "group"),
-			Namespace: ns2Display(strOf(it, "tenant", "namespace", "namespaceId")),
-			Type:      strOf(it, "type"),
-		})
-	}
-	return page, nil
+	return parseConfigPage(m, blurPattern(dataID), group)
 }
 
 // configType looks up a config's server-recorded type via an exact
@@ -213,7 +198,9 @@ func (a apiV2) configType(ctx context.Context, dataID, group, namespace string) 
 	if !ok {
 		return ""
 	}
-	for _, it := range itemsOf(m) {
+	items, _ := pageItems(m, "pageItems", "items", "list")
+	for _, raw := range items {
+		it, _ := raw.(map[string]any)
 		if strOf(it, "dataId") == dataID {
 			return strOf(it, "type")
 		}
@@ -221,42 +208,24 @@ func (a apiV2) configType(ctx context.Context, dataID, group, namespace string) 
 	return ""
 }
 
-// wildcardMatch mirrors the server-side blur search: * matches any run, a
-// pattern without wildcards is an exact match.
-func wildcardMatch(pattern, s string) bool {
-	if pattern == "*" || pattern == "" {
-		return true
-	}
-	if !strings.Contains(pattern, "*") {
-		return pattern == s
-	}
-	parts := strings.Split(pattern, "*")
-	pos := 0
-	for i, p := range parts {
-		if p == "" {
-			continue
-		}
-		idx := strings.Index(s[pos:], p)
-		if idx < 0 {
-			return false
-		}
-		if i == 0 && idx != 0 { // anchored prefix
-			return false
-		}
-		pos += idx + len(p)
-	}
-	if last := parts[len(parts)-1]; last != "" && !strings.HasSuffix(s, last) {
-		return false
-	}
-	return true
+// Compile once per page. Wildcards match Unicode characters, including slashes.
+func compileWildcard(pattern string) (*regexp.Regexp, error) {
+	escaped := regexp.QuoteMeta(pattern)
+	escaped = strings.ReplaceAll(escaped, `\*`, ".*")
+	escaped = strings.ReplaceAll(escaped, `\?`, ".")
+	return regexp.Compile("(?s)^" + escaped + "$")
 }
 
-func (a apiV2) serviceList(ctx context.Context, namespace string, pageNo, pageSize int) (*servicePage, error) {
-	r, err := a.c.send(ctx, http.MethodGet, "/nacos/v1/ns/service/list", url.Values{
+func (a apiV2) serviceList(ctx context.Context, namespace, group string, pageNo, pageSize int) (*listPage, error) {
+	params := url.Values{
 		"pageNo":      {strconv.Itoa(pageNo)},
 		"pageSize":    {strconv.Itoa(pageSize)},
 		"namespaceId": {ns2(namespace)},
-	}, nil, nil)
+	}
+	if group != "" {
+		params.Set("groupName", group)
+	}
+	r, err := a.c.send(ctx, http.MethodGet, "/nacos/v1/ns/service/list", params, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -267,16 +236,9 @@ func (a apiV2) serviceList(ctx context.Context, namespace string, pageNo, pageSi
 	m, ok := v.(map[string]any)
 	if !ok {
 		return nil, output.NewError(output.CodeQueryError,
-			"unexpected service list response: "+truncate(string(r.body), 512), "")
+			"unexpected service list response", "")
 	}
-	page := &servicePage{Total: intOf(m, "count", "totalCount", "total")}
-	// The 2.x listing carries plain service names in doms.
-	for _, d := range anySlice(m["doms"]) {
-		if s, ok := d.(string); ok {
-			page.Services = append(page.Services, serviceItem{Name: s})
-		}
-	}
-	return page, nil
+	return parseServicePage(m, group)
 }
 
 func (a apiV2) serviceDetail(ctx context.Context, service, group, namespace string) (any, error) {
@@ -307,9 +269,9 @@ func (a apiV2) instanceList(ctx context.Context, service, group, namespace strin
 	m, ok := v.(map[string]any)
 	if !ok {
 		return nil, output.NewError(output.CodeQueryError,
-			"unexpected instance list response: "+truncate(string(r.body), 512), "")
+			"unexpected instance list response", "")
 	}
-	return parseHosts(m["hosts"]), nil
+	return parseHosts(m["hosts"])
 }
 
 func (a apiV2) namespaceList(ctx context.Context) ([]namespaceInfo, error) {
@@ -321,20 +283,7 @@ func (a apiV2) namespaceList(ctx context.Context) ([]namespaceInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []namespaceInfo
-	for _, it := range anySlice(v) {
-		m, ok := it.(map[string]any)
-		if !ok {
-			continue
-		}
-		out = append(out, namespaceInfo{
-			Namespace:   ns2Display(strOf(m, "namespace")),
-			ShowName:    strOf(m, "namespaceShowName", "showName"),
-			Quota:       intOf(m, "quota"),
-			ConfigCount: intOf(m, "configCount"),
-		})
-	}
-	return out, nil
+	return parseNamespaces(v)
 }
 
 // namespaceCreate creates a namespace: a blank customNamespaceId lets the
@@ -367,52 +316,41 @@ func (a apiV2) namespaceUpdate(ctx context.Context, id, name, desc string) error
 	return writeOK(r.body)
 }
 
-// itemsOf extracts the page-items array of a listing response, tolerating
-// both the 2.x (pageItems) and 3.x (pageItems/data) shapes.
-func itemsOf(m map[string]any) []map[string]any {
-	var out []map[string]any
-	for _, key := range []string{"pageItems", "items", "list"} {
-		for _, it := range anySlice(m[key]) {
-			if im, ok := it.(map[string]any); ok {
-				out = append(out, im)
-			}
-		}
-		if out != nil {
-			return out
-		}
+func parseNamespaces(v any) ([]namespaceInfo, error) {
+	items, ok := v.([]any)
+	if !ok {
+		return nil, output.NewError(output.CodeQueryError, "unexpected namespaces response", "")
 	}
-	return nil
-}
-
-// anySlice normalizes a decoded value to a slice.
-func anySlice(v any) []any {
-	if s, ok := v.([]any); ok {
-		return s
-	}
-	return nil
-}
-
-// parseHosts converts a decoded hosts array into instance rows.
-func parseHosts(v any) []instanceInfo {
-	var out []instanceInfo
-	for _, it := range anySlice(v) {
-		m, ok := it.(map[string]any)
+	var out []namespaceInfo
+	for _, raw := range items {
+		m, ok := raw.(map[string]any)
 		if !ok {
-			continue
+			return nil, output.NewError(output.CodeQueryError, "malformed namespace entry", "")
 		}
-		info := instanceInfo{
-			IP:      strOf(m, "ip"),
-			Port:    intOf(m, "port"),
-			Healthy: m["healthy"] == true,
-			Enabled: m["enabled"] == true,
-		}
-		switch w := m["weight"].(type) {
-		case json.Number:
-			info.Weight, _ = w.Float64()
-		case string:
-			_, _ = fmt.Sscan(w, &info.Weight)
-		}
-		out = append(out, info)
+		out = append(out, namespaceInfo{
+			Namespace:   ns2Display(strOf(m, "namespaceId", "namespace")),
+			ShowName:    strOf(m, "namespaceShowName", "namespaceName", "showName"),
+			Quota:       numericField(m["quota"]),
+			ConfigCount: numericField(m["configCount"]),
+		})
 	}
-	return out
+	return out, nil
+}
+
+func parseHosts(v any) ([]instanceInfo, error) {
+	items, ok := v.([]any)
+	if !ok {
+		return nil, output.NewError(output.CodeQueryError, "missing hosts array", "")
+	}
+	var out []instanceInfo
+	for _, raw := range items {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			return nil, output.NewError(output.CodeQueryError, "malformed instance entry", "")
+		}
+		out = append(out, instanceInfo{
+			IP: strOf(m, "ip"), Port: numericField(m["port"]), Healthy: m["healthy"], Enabled: m["enabled"], Weight: numericField(m["weight"]),
+		})
+	}
+	return out, nil
 }

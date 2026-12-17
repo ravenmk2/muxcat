@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -415,63 +416,64 @@ func truncate(s string, n int) string {
 func decodeJSON(body []byte, v any) error {
 	if err := jsonutil.Unmarshal(body, v); err != nil {
 		return output.NewError(output.CodeQueryError,
-			"unexpected response body: "+truncate(string(body), 512), "")
+			"unexpected EMQX response format", "")
 	}
 	return nil
 }
 
-// fetchPages fetches a paginated EMQX listing ({data, meta:{hasnext}}):
-// each page requests min(remaining, 100) rows and paging follows
-// meta.hasnext until the global --limit; truncated reports whether more
-// rows remain on the server. limit <= 0 fetches all rows.
+// EMQX offsets are (page - 1) * pageSize. Keep the same size even
+// when the remaining client-side limit is smaller than a whole page.
 func (c *client) fetchPages(ctx context.Context, path string, params url.Values, limit int) ([]map[string]any, bool, error) {
-	items := []map[string]any{}
-	page := 1
-	for {
-		pageLimit := 100
-		if limit > 0 {
-			remaining := limit - len(items)
-			if remaining <= 0 {
-				return items, true, nil
-			}
-			if remaining < pageLimit {
-				pageLimit = remaining
-			}
-		}
-		p := url.Values{}
-		for k, vs := range params {
-			p[k] = vs
-		}
+	var items []map[string]any
+	pageSize := 100
+	if limit > 0 {
+		pageSize = min(pageSize, limit)
+	}
+	p := url.Values{}
+	for k, vs := range params {
+		p[k] = vs
+	}
+	p.Set("limit", strconv.Itoa(pageSize))
+	for page := 1; ; page++ {
 		p.Set("page", strconv.Itoa(page))
-		p.Set("limit", strconv.Itoa(pageLimit))
 		r, err := c.send(ctx, http.MethodGet, path, p, nil, false)
 		if err != nil {
 			return nil, false, err
 		}
 		var v struct {
-			Data []json.RawMessage `json:"data"`
+			Data []map[string]any `json:"data"`
 			Meta struct {
-				HasNext bool `json:"hasnext"`
+				HasNext *bool  `json:"hasnext"`
+				Count   *int64 `json:"count"`
+				Page    int    `json:"page"`
 			} `json:"meta"`
 		}
 		if err := decodeJSON(r.body, &v); err != nil {
 			return nil, false, err
 		}
-		for _, raw := range v.Data {
-			var m map[string]any
-			if err := jsonutil.Unmarshal(raw, &m); err != nil {
-				return nil, false, output.NewError(output.CodeQueryError,
-					"unexpected list item: "+truncate(string(raw), 512), "")
-			}
-			items = append(items, m)
+		if v.Meta.Page != 0 && v.Meta.Page != page {
+			return nil, false, output.NewError(output.CodeQueryError, "unexpected EMQX page number", "retry the listing")
 		}
-		if !v.Meta.HasNext {
-			return items, false, nil
+		for _, item := range v.Data {
+			if item == nil {
+				return nil, false, output.NewError(output.CodeQueryError, "invalid EMQX list entry", "")
+			}
+		}
+		items = append(items, v.Data...)
+		// The banned endpoint in 5.8 only provides count.
+		more := v.Meta.Count != nil && int64(len(items)) < *v.Meta.Count
+		if v.Meta.HasNext != nil {
+			more = *v.Meta.HasNext
+		}
+		if len(v.Data) == 0 && (more || v.Data == nil && v.Meta.Count == nil && v.Meta.HasNext == nil) {
+			return nil, false, output.NewError(output.CodeQueryError, "incomplete EMQX page", "retry the listing")
 		}
 		if limit > 0 && len(items) >= limit {
-			return items[:limit], true, nil
+			return items[:limit], more || len(items) > limit, nil
 		}
-		page++
+		if !more {
+			return items, false, nil
+		}
 	}
 }
 
@@ -485,30 +487,28 @@ func strOf(m map[string]any, keys ...string) string {
 	return ""
 }
 
-// intOf reads a numeric field tolerantly.
-func intOf(m map[string]any, keys ...string) int {
-	for _, k := range keys {
-		switch n := m[k].(type) {
-		case json.Number:
-			if v, ok := jsonutil.Integer(n); ok {
-				return int(v)
-			}
-		case string:
-			var v int
-			if _, err := fmt.Sscan(n, &v); err == nil {
-				return v
-			}
+// Preserve numeric tokens (including unsigned counters) and absent values.
+func numericField(value any) any {
+	if s, ok := value.(string); ok {
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return n
 		}
 	}
-	return 0
+	return value
 }
 
-// fmtUptime renders EMQX's millisecond uptime as a compact duration.
-func fmtUptime(ms int) string {
-	if ms <= 0 {
+func fmtUptime(value any) string {
+	ms, ok := numericField(value).(int64)
+	if !ok {
+		ms, ok = jsonutil.Int64(value)
+	}
+	if !ok || ms < 0 {
 		return ""
 	}
-	return (time.Duration(ms) * time.Millisecond).Truncate(time.Second).String()
+	if ms > math.MaxInt64/int64(time.Millisecond) {
+		return strconv.FormatInt(ms, 10) + "ms"
+	}
+	return (time.Duration(ms) * time.Millisecond).String()
 }
 
 // openForCmd resolves the connection for a data command and builds an

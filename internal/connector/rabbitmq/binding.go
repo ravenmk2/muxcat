@@ -28,17 +28,15 @@ binding ls output and pass it as --props to binding unbind.`,
 	return c
 }
 
-// bindingListPath resolves the listing endpoint from the filter flags:
-// /api/bindings, /api/bindings/<v>, /api/bindings/<v>/e/<e>, or
-// /api/bindings/<v>/e/<e>/q/<q>.
+// Single-resource filters use the exchange and queue binding endpoints.
 func bindingListPath(vhost, exchange, queue string, vhostSet bool) string {
 	switch {
 	case exchange != "" && queue != "":
 		return fmt.Sprintf("/api/bindings/%s/e/%s/q/%s", esc(vhost), esc(exchange), esc(queue))
 	case exchange != "":
-		return fmt.Sprintf("/api/bindings/%s/e/%s", esc(vhost), esc(exchange))
+		return fmt.Sprintf("/api/exchanges/%s/%s/bindings/source", esc(vhost), esc(exchange))
 	case queue != "":
-		return fmt.Sprintf("/api/bindings/%s/q/%s", esc(vhost), esc(queue))
+		return fmt.Sprintf("/api/queues/%s/%s/bindings", esc(vhost), esc(queue))
 	case vhostSet:
 		return "/api/bindings/" + esc(vhost)
 	}
@@ -49,6 +47,7 @@ func newBindingLsCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "ls",
 		Short: "List bindings (GET /api/bindings)",
+		Long:  "Filter by source exchange, destination queue, or both. A filter uses the default vhost / unless --vhost is set.",
 		Args:  cobra.NoArgs,
 		Example: `  muxcat rabbitmq binding ls
   muxcat rabbitmq binding ls --vhost /

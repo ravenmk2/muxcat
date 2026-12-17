@@ -24,7 +24,9 @@ func newQueryValuesCmd() *cobra.Command {
 have". --fields is required and comma-separated; the time window
 flags match query and default to the last hour. Text modes merge
 the response into one field, value, count table (count is empty
-with --no-count). Numeric field values retain their JSON precision.`,
+with --no-count). Numeric field values retain their JSON precision.
+--limit caps text rows. Partial responses warn in text mode or set
+meta.truncated in JSON.`,
 		Args: cli.ExactArgs(1, "<stream>", "stream"),
 		Example: `  muxcat openobserve query values app_logs --fields level --last 24h
   muxcat openobserve query values app_logs --fields level,code --keyword err
@@ -77,11 +79,12 @@ with --no-count). Numeric field values retain their JSON precision.`,
 			}
 
 			var parsed struct {
-				Hits []struct {
+				Partial bool `json:"is_partial"`
+				Hits    []struct {
 					Field  string `json:"field"`
 					Values []struct {
-						Key any    `json:"zo_sql_key"`
-						Num *int64 `json:"zo_sql_num"`
+						Key any         `json:"zo_sql_key"`
+						Num json.Number `json:"zo_sql_num"`
 					} `json:"values"`
 				} `json:"hits"`
 			}
@@ -94,18 +97,17 @@ with --no-count). Numeric field values retain their JSON precision.`,
 			for _, h := range parsed.Hits {
 				for _, v := range h.Values {
 					var count any
-					if v.Num != nil {
-						count = *v.Num
+					if v.Num != "" {
+						count = v.Num
 					}
-					rows = append(rows, []any{h.Field, v.Key, count})
+					rows = append(rows, []any{h.Field, hitCell(v.Key, false), count})
 				}
 			}
-			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))
-			return cli.RenderResult(cmd, &output.Result{
+			return renderRows(cmd, name, start, &output.Result{
 				Columns:  cols,
 				Rows:     rows,
 				JSONData: json.RawMessage(resp.body),
-			}, meta(name, start, truncated))
+			}, parsed.Partial)
 		},
 	}
 	c.Flags().String("fields", "", "comma-separated field names, e.g. level,code (required)")

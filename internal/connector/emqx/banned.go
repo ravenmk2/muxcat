@@ -74,8 +74,8 @@ func newBannedLsCmd() *cobra.Command {
 					strOf(it, "who"),
 					strOf(it, "by"),
 					strOf(it, "reason"),
-					strOf(it, "at"),
-					strOf(it, "until"),
+					it["at"],
+					it["until"],
 				})
 			}
 			return cli.RenderResult(cmd, &output.Result{

@@ -34,6 +34,8 @@ command's --max-bytes (value size). Connectors may add meta fields
 
 SQL query commands also support --stream jsonl or --stream tsv in
 text mode. These write rows incrementally without an envelope.
+TSV tables quote fields containing tabs, newlines or double quotes.
+A row with one empty field is written as two double quotes.
 
 In plain/tsv modes single values print bare (no labels), tables print
 as columns; JSON envelope shape is unaffected.

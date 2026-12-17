@@ -71,7 +71,8 @@ result. Writes report rows_affected.
 Use --stream jsonl or --stream tsv for incremental rows in text mode.
 Streams respect --limit, have no envelope, and may be partial on error.
 Result sets are capped by --limit (meta.truncated reports an early
-stop); NULL renders as NULL, binary columns as 0x hex. On a readonly
+stop); NULL renders as NULL, binary columns as 0x hex. Zero and
+incomplete dates retain the server's original text. On a readonly
 connection only read statements pass the client-side guard.
 Multi-statement scripts are not supported.`,
 		Args: cobra.MaximumNArgs(1),
@@ -185,7 +186,7 @@ func runRows(cmd *cobra.Command, ctx context.Context, db *sql.DB, connName, sqlT
 	}
 	defer func() { _ = rs.Close() }()
 
-	result, truncated, err := sqlutil.ReadRows(cmd, rs, cellStyle)
+	result, truncated, err := sqlutil.ReadRowsWithDecoder(cmd, rs, cellStyle, decodeText)
 	if err != nil {
 		return classifyErr(err, "failed to read results")
 	}
@@ -193,6 +194,24 @@ func runRows(cmd *cobra.Command, ctx context.Context, db *sql.DB, connName, sqlT
 		return nil
 	}
 	return cli.RenderResult(cmd, result, meta(connName, start, truncated))
+}
+
+// The driver's parseTime option normalizes zero months and days to other
+// calendar dates. Parse strictly so non-calendar values survive as text.
+func decodeText(dbType, text string) any {
+	var layout string
+	switch dbType {
+	case "DATE":
+		layout = time.DateOnly
+	case "DATETIME", "TIMESTAMP":
+		layout = time.DateTime
+	default:
+		return text
+	}
+	if value, err := time.Parse(layout, text); err == nil {
+		return value
+	}
+	return text
 }
 
 // runExec executes a non-query statement and reports rows_affected. Writes
@@ -263,7 +282,7 @@ func newTablesCmd() *cobra.Command {
 func newSchemaCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "schema [table]",
-		Short: "Print DDL: all tables without arguments, a single table otherwise",
+		Short: "Print DDL for all base tables or one named table or view",
 		Args:  cobra.MaximumNArgs(1),
 		Example: `  muxcat mysql schema              # DDL of every table in the database
   muxcat mysql schema users
@@ -334,14 +353,25 @@ func newSchemaCmd() *cobra.Command {
 	return c
 }
 
-// showCreateTable returns the CREATE TABLE DDL of one table.
+// SHOW CREATE TABLE also returns views, with two extra metadata columns.
 func showCreateTable(ctx context.Context, db *sql.DB, table string) (string, error) {
-	var tbl, ddl string
-	err := db.QueryRowContext(ctx, "SHOW CREATE TABLE "+quoteIdent(table)).Scan(&tbl, &ddl)
+	rows, err := queryMaps(ctx, db, "SHOW CREATE TABLE "+quoteIdent(table))
 	if err != nil {
 		return "", err
 	}
-	return ddl, nil
+	if len(rows) == 0 {
+		return "", sql.ErrNoRows
+	}
+	return createDDL(rows[0])
+}
+
+func createDDL(row map[string]any) (string, error) {
+	for _, key := range []string{"Create Table", "Create View"} {
+		if ddl, ok := row[key].(string); ok {
+			return ddl, nil
+		}
+	}
+	return "", errors.New("SHOW CREATE TABLE returned no DDL column")
 }
 
 // quoteIdent quotes a MySQL identifier with backticks.

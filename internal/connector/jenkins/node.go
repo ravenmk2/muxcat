@@ -28,7 +28,7 @@ online status, and how busy their executors are.`,
 func newNodeLsCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "ls",
-		Short: "List nodes (GET /computer/api/json)",
+		Short: "List nodes and executor usage (? indicates missing busy counts)",
 		Args:  cobra.NoArgs,
 		Example: `  muxcat jenkins node ls
   muxcat jenkins node ls --json`,
@@ -57,7 +57,7 @@ func newNodeLsCmd() *cobra.Command {
 						}
 						rows = append(rows, []any{
 							str(n["displayName"]), nodeStatus(n),
-							boolOf(n["idle"]), executors(n), str(n["description"]),
+							n["idle"], executors(n), str(n["description"]),
 						})
 					}
 				}
@@ -81,21 +81,32 @@ func nodeStatus(n map[string]any) string {
 	case boolOf(n["offline"]):
 		return "offline"
 	}
+	if _, ok := n["offline"].(bool); !ok {
+		return ""
+	}
 	return "online"
 }
 
 // executors renders executor usage as "busy/total".
 func executors(n map[string]any) string {
-	total, _ := jsonutil.Int64(n["numExecutors"])
+	total, ok := jsonutil.Int64(n["numExecutors"])
+	if !ok {
+		return ""
+	}
 	busy := 0
-	if exs, ok := n["executors"].([]any); ok {
-		for _, e := range exs {
-			if em, ok := e.(map[string]any); ok {
-				if ce, ok := em["currentExecutable"].(map[string]any); ok && ce != nil {
-					busy++
-				}
-			}
+	exs, ok := n["executors"].([]any)
+	if !ok {
+		return fmt.Sprintf("?/%d", total)
+	}
+	for _, e := range exs {
+		em, _ := e.(map[string]any)
+		current, ok := em["currentExecutable"]
+		if !ok {
+			return fmt.Sprintf("?/%d", total)
+		}
+		if current != nil {
+			busy++
 		}
 	}
-	return fmt.Sprintf("%d/%d", busy, int(total))
+	return fmt.Sprintf("%d/%d", busy, total)
 }

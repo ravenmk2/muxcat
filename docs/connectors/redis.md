@@ -94,8 +94,9 @@ connector 侧命令名分类，exec 与结构化命令共用一张分类表：
 
 - 合法 UTF-8 且所有 rune 可打印（或为 `\n`/`\t`/`\r`）的值原样输出；其余（非法 UTF-8、含控制字符）按 `--binary` 编码（默认 hex，可选 base64）。
 - 单值超过 `--max-bytes`（默认 4096）时截断并置 `meta.truncated: true`；`--max-bytes 0` 不截断。
-- 渲染规则对 exec/eval 返回值递归生效（array/map 内每个字符串元素独立判定）。
-- integer/double/boolean 等标量返回原样输出，不受渲染规则影响。
+- 渲染规则对 exec/eval 返回值递归生效。为避免重名覆盖，map 键、hgetall 字段名和 scan 键名始终完整输出。二进制标识符使用 `~hex:` 或 `~base64:` 前缀（scan 固定用 hex），文本标识符开头的 `~` 写成 `~~`。RESP3 非字符串 map 键使用 `~类型:值`，例如 `~int64:1`。
+- integer/double/boolean 等标量原样输出。非有限 double 和无穷大的 zrange 分数用字符串 `+Inf`、`-Inf` 或 `NaN` 表示。
+- `set --ttl` 接受非负整数毫秒对应的时长，例如 `1.5s`。负数和不足整毫秒的时长会在写入前报错。`ttl` 和 `ttl --ms` 直接读取服务端的 64 位整数。
 - 文本模式（plain/tsv/table）下单值结果裸输出不带标签：get/set/ttl/type/dbsize/del/hget 直接打印值，key 不存在输出空行；exec/eval 的标量返回（string/integer/double/boolean/null）同样裸输出，复合返回（array/map）输出缩进 JSON。JSON envelope 的 data 形状不变。
 
 ## 语法高亮
@@ -119,7 +120,7 @@ connector 侧命令名分类，exec 与结构化命令共用一张分类表：
 
 - 仅 standalone；Cluster / Sentinel / Pub-Sub / Monitor 不在第一版范围。
 - 拦截是"防误操作"而非安全边界：Lua 内 `redis.call(...)` 可绕过 connector 侧拦截，强制约束需服务端 ACL（如 `+@read` 或禁用 script 命令类）。
-- `scan` 用 SCAN 实现，大库上遍历耗时长，受 `--limit` 与 `--timeout` 约束；`--cursor` 单轮模式的游标可跨调用续扫（SCAN 服务端无状态），但无快照语义，服务端重启/failover 后游标失效。`--type` 依赖 Redis 6.0 的 SCAN TYPE 过滤，更老的服务器报 syntax error 时 hint 会指出版本要求。
+- `scan` 用 SCAN 实现，大库上遍历耗时长，受 `--limit` 与 `--timeout` 约束。`--cursor` 单轮模式的游标可跨调用续扫（SCAN 服务端无状态），但无快照语义，服务端重启/failover 后游标失效。单轮返回数量超过 `--limit` 时命令报错，请沿用原游标并指定 `--limit 0` 重试，避免跳过本批剩余的键。`--type` 依赖 Redis 6.0 的 SCAN TYPE 过滤，更老的服务器报 syntax error 时 hint 会指出版本要求。
 - `hgetall`/`smembers`/`zrange`/`config get` 为全量拉取后按 `--limit` 截断展示，`--limit` 不限制传输量，大集合上注意；`scan` 不受此限（SCAN 逐批拉取）。
 - 表格类命令的 data 形状为 `{columns, rows}`（列均为 string，无 `row_count`/`rows_affected`），与 sqlite query 的 data 形状不同。
 - TLS 仅开关，不支持自定义 CA / 客户端证书（后续迭代）。

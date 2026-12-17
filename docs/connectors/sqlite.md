@@ -35,9 +35,9 @@ SQLite 是 muxcat 的首个 connector，也是后续 connector 设计文档的�
 | `sqlite conn default <name>` | 设为默认连接 |
 | `sqlite conn test <name>` | 打开并读取 `PRAGMA schema_version`，可识别非 SQLite 文件，返回延迟（`latency_ms` 与 meta.elapsed_ms） |
 | `sqlite query [-c NAME] "SQL" [--limit N] [--stream jsonl\|tsv]` | 执行 SQL |
-| `sqlite tables [-c NAME]` | 列出 `sqlite_master` 中的表与视图（排除 `sqlite_%` 内部对象） |
+| `sqlite tables [-c NAME]` | 列出 `sqlite_master` 中的表与视图（排除以 `sqlite_` 开头的内部对象） |
 | `sqlite schema [-c NAME] [table]` | 无参输出全库 DDL，有参输出单表 DDL；对象不存在报 `QUERY_ERROR` |
-| `sqlite describe [-c NAME] <table>` | 表/视图的列定义（`pragma_table_info`，参数绑定），输出 `cid, name, type, notnull, default, pk`；对象不存在报 `QUERY_ERROR` |
+| `sqlite describe [-c NAME] <table>` | 表/视图的列定义（`pragma_table_xinfo`，参数绑定），按列序输出 `cid, name, type, notnull, default, pk, hidden`。末列 0 表示普通列，1 表示虚表隐藏列，2 和 3 分别表示虚拟和存储生成列。对象不存在报 `QUERY_ERROR` |
 | `sqlite status [-c NAME]` | 数据库状态：version、journal_mode、page_size/page_count、freelist_count、size_bytes（= page_size × page_count）、file_size_bytes、wal（`<file>-wal` 是否存在）；`:memory:` 连接省略文件项。table 两列固定顺序，JSON 为 `{"metrics": {...}}` |
 
 ### query 流式输出
@@ -48,14 +48,15 @@ SQLite 是 muxcat 的首个 connector，也是后续 connector 设计文档的�
 
 ```json
 {
-  "columns": [{ "name": "id", "type": "INTEGER" }],
+  "columns": [{ "name": "id", "type": "INTEGER" }, { "name": "name", "type": "TEXT" }],
   "rows": [[1, "a"]],
   "row_count": 1,
   "rows_affected": 0
 }
 ```
 
-- 分流时跳过前导空白、左括号和注释。以 `SELECT/PRAGMA/EXPLAIN/VALUES/TABLE` 开头的语句返回结果集，带 `RETURNING` 的 `INSERT/UPDATE/DELETE` 也返回结果集。其余语句走 Exec 路径，返回 `rows_affected`。
+- 分流时跳过前导空白、左括号和注释。以 `SELECT/PRAGMA/EXPLAIN/VALUES/TABLE` 开头的语句返回结果集，带 `RETURNING` 的 `INSERT/REPLACE/UPDATE/DELETE` 也返回结果集。判断时跳过引号内的内容与注释。其余语句走 Exec 路径，返回 `rows_affected`。
+- 驱动解析出的时间戳在文本和 TSV 输出中保留最多 9 位小数和时区偏移（UTC 显示为 `Z`）。JSON 和 JSONL 使用 RFC 3339 格式。
 - 单条 `WITH` 语句按最外层操作分流。例如 `WITH … SELECT` 返回结果集，`WITH … UPDATE` 和 `WITH … DELETE` 默认报告影响行数。最外层有 `RETURNING` 时仍返回结果集。没有结果集的写操作会在执行前拒绝 `--stream`。
 - 结果行数超过 `--limit`（默认 1000）时截断并置 `meta.truncated: true`（多读一行判断）；`--limit 0` 表示不截断。
 - envelope 的 `meta.connector` 恒为 `sqlite`，`meta.connection` 为实际连接名。
@@ -102,5 +103,5 @@ SQLite 原生行为是打开不存在的文件时静默创建空库，路径打�
 
 ## 已知限制
 
-- 不以 `WITH` 开头的写语句仍用正则判断 `RETURNING`，字符串中的同名单词也可能触发查询路径，此时 `rows_affected` 报 0。无法识别外层操作的 `WITH` 仍按查询处理。
+- 无法识别外层操作的 `WITH` 仍按查询处理。
 - 单连接串行执行，每次调用只输出一份结果。

@@ -2,10 +2,14 @@ package mongodb
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
+	"math"
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
@@ -102,6 +106,49 @@ func readStdin(cmd *cobra.Command, what string) (string, error) {
 	return string(data), nil
 }
 
+// The BSON decoder accepts a prefix of an input stream and promotes large
+// integers to double. Check the complete input before handing it to the
+// driver, preserving the original bytes and key order for BSON decoding.
+func decodeExtJSON(s string, dst any) error {
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.UseNumber()
+	root := json.Delim('{')
+	if _, array := dst.(*bson.A); array {
+		root = '['
+	}
+	first, err := dec.Token()
+	if err != nil || first != root || !utf8.ValidString(s) {
+		return errors.New("expected a valid UTF-8 JSON document or array")
+	}
+	for depth := 1; depth > 0; {
+		token, err := dec.Token()
+		if err != nil {
+			return errors.New("malformed JSON")
+		}
+		switch v := token.(type) {
+		case json.Delim:
+			if v == '{' || v == '[' {
+				depth++
+			} else {
+				depth--
+			}
+		case json.Number:
+			if !strings.ContainsAny(v.String(), ".eE") {
+				if _, err := v.Int64(); err != nil {
+					return errors.New("integer outside the BSON int64 range, use $numberDecimal or a string")
+				}
+			}
+		}
+	}
+	if strings.Trim(s[dec.InputOffset():], " \r\n\t") != "" {
+		return errors.New("unexpected data after the JSON value")
+	}
+	if err := bson.UnmarshalExtJSON([]byte(s), false, dst); err != nil {
+		return errors.New("invalid Extended JSON")
+	}
+	return nil
+}
+
 // parseFilter parses an Extended JSON document; empty input matches all
 // documents.
 func parseFilter(s string) (bson.D, error) {
@@ -109,7 +156,7 @@ func parseFilter(s string) (bson.D, error) {
 		return bson.D{}, nil
 	}
 	var f bson.D
-	if err := bson.UnmarshalExtJSON([]byte(s), false, &f); err != nil {
+	if err := decodeExtJSON(s, &f); err != nil {
 		return nil, output.NewError(output.CodeConfigInvalid,
 			"invalid filter JSON: "+err.Error(),
 			`examples: {"status":"ok"}, {"_id":{"$oid":"..."}} (Extended JSON)`)
@@ -122,7 +169,7 @@ func parseFilter(s string) (bson.D, error) {
 // read-only.
 func parsePipeline(s string) (bson.A, error) {
 	var p bson.A
-	if err := bson.UnmarshalExtJSON([]byte(s), false, &p); err != nil {
+	if err := decodeExtJSON(s, &p); err != nil {
 		return nil, output.NewError(output.CodeConfigInvalid,
 			"invalid pipeline JSON: "+err.Error(), "")
 	}
@@ -175,7 +222,8 @@ document given as the positional argument, via --file <path>, --file -
 Explicitly projected fields keep their table headers when missing.
 --projection is an Extended JSON document, --sort is a repeatable
 field:asc|desc clause, --skip offsets the result. Documents are capped
-by --limit (meta.truncated reports an early stop). A final $project retains explicit table columns.`,
+by --limit (meta.truncated reports an early stop). Text output includes
+all returned top-level fields, with _id first when present.`,
 		Args: cobra.RangeArgs(1, 2),
 		Example: `  muxcat mongodb query users
   muxcat mongodb query users '{"age":{"$gte":18}}' --sort age:desc --projection '{"name":1,"age":1}'
@@ -223,7 +271,7 @@ by --limit (meta.truncated reports an early stop). A final $project retains expl
 			opts := options.Find()
 			var projection bson.D
 			if s := cli.FlagString(cmd, "projection"); s != "" {
-				if err := bson.UnmarshalExtJSON([]byte(s), false, &projection); err != nil {
+				if err := decodeExtJSON(s, &projection); err != nil {
 					return output.NewError(output.CodeConfigInvalid,
 						"invalid projection JSON: "+err.Error(),
 						`example: {"name":1,"age":1}`)
@@ -242,7 +290,7 @@ by --limit (meta.truncated reports an early stop). A final $project retains expl
 				opts.SetSkip(int64(skip))
 			}
 			limit := cli.FlagLimit(cmd)
-			if limit > 0 {
+			if limit > 0 && int64(limit) < math.MaxInt64 {
 				// Read one extra document to detect truncation.
 				opts.SetLimit(int64(limit) + 1)
 			}
@@ -275,7 +323,8 @@ an Extended JSON array of stage documents given as the positional
 argument, via --file <path>, --file - (stdin), or a piped stdin; it is
 required. aggregate is read-only: $out/$merge write stages are rejected
 (READONLY_VIOLATION). Documents are capped by --limit (meta.truncated
-reports an early stop). A final $project retains explicit table columns.`,
+reports an early stop). Text output includes all top-level fields.
+A final $project retains explicit table columns even when missing.`,
 		Args: cobra.RangeArgs(1, 2),
 		Example: `  muxcat mongodb aggregate orders '[{"$group":{"_id":"$status","n":{"$sum":1}}}]'
   muxcat mongodb aggregate orders --file pipeline.json --db shop

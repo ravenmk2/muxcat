@@ -180,6 +180,29 @@ func TestBuildGrantQuery(t *testing.T) {
 	}
 }
 
+func TestReplicaChannels(t *testing.T) {
+	gtid := strings.Repeat("1-9,", 30)
+	rows := []map[string]any{
+		{"Channel_Name": "a", "Source_Host": "a.example.com", "Executed_Gtid_Set": gtid},
+		{"Channel_Name": "b", "Master_Host": "b.example.com", "Master_Password": "s3cret"},
+	}
+	if got := replicaResult(rows[:1]).Value.(map[string]any)["executed_gtid_set"]; got != gtid {
+		t.Fatal("GTID set was truncated")
+	}
+	result := replicaResult(rows)
+	data := result.JSONData.(map[string]any)
+	channels := data["channels"].([]map[string]any)
+	if len(channels) != 2 || data["source_host"] != "a.example.com" || channels[1]["source_host"] != "b.example.com" {
+		t.Fatal("missing channel data or first-channel compatibility fields")
+	}
+	if len(result.Rows) != 2 || result.Rows[1][0] != "b" || result.Rows[1][1] != "b.example.com" {
+		t.Fatal("replication text rows do not match channels")
+	}
+	if _, ok := channels[1]["Master_Password"]; ok {
+		t.Fatal("unexpected credential column")
+	}
+}
+
 func TestCurateReplica(t *testing.T) {
 	modern := map[string]any{
 		"Source_Host": "db1", "Source_Port": "3306", "Source_User": "repl",

@@ -567,7 +567,7 @@ func TestQueueGet(t *testing.T) {
 	if err := json.Unmarshal(s.bodyOf("POST", "/api/queues/%2F/q1/get"), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body["ackmode"] != "ack_requeue_true" || body["count"].(float64) != 1 || body["encoding"] != "auto" {
+	if body["ackmode"] != "ack_requeue_true" || body["count"].(float64) != 1 || body["encoding"] != "auto" || body["truncate"] != nil {
 		t.Fatalf("get body unexpected: %v", body)
 	}
 
@@ -922,12 +922,20 @@ func TestSchemaValidation(t *testing.T) {
 
 func TestDisplayPayloadTruncation(t *testing.T) {
 	long := strings.Repeat("x", 3000)
-	got := displayPayload(map[string]any{"payload": long, "payload_encoding": "string"})
+	raw, err := messagePayload(map[string]any{"payload": long, "payload_encoding": "string"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := output.PayloadPreview(raw)
 	if !strings.Contains(got, "truncated") || len(got) > 1100 {
 		t.Fatalf("truncation marker/length wrong (len %d)", len(got))
 	}
 	// base64 payloads decode before display.
-	got = displayPayload(map[string]any{"payload": "aGVsbG8=", "payload_encoding": "base64"})
+	raw, err = messagePayload(map[string]any{"payload": "aGVsbG8=", "payload_encoding": "base64", "payload_bytes": json.Number("5")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = output.PayloadPreview(raw)
 	if got != "hello" {
 		t.Fatalf("base64 display = %q", got)
 	}
@@ -1395,6 +1403,85 @@ func TestWritePayloadFilesInvalidBase64(t *testing.T) {
 	}
 	if _, statErr := os.Stat(path + ".0"); !os.IsNotExist(statErr) {
 		t.Fatalf("partial file left behind: %v", statErr)
+	}
+}
+
+func TestQueuePayloadIntegrity(t *testing.T) {
+	setupEnv(t)
+	s := newRmqServer(t)
+	s.addConn(t, "local")
+	path := filepath.Join(t.TempDir(), "payload")
+	if err := os.WriteFile(path+".1", []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runMuxcat(t, "rmq", "queue", "get", "q1", "--limit", "2", "--file", path); err == nil {
+		t.Fatal("accepted a collision")
+	}
+	if _, err := os.Stat(path + ".0"); !os.IsNotExist(err) {
+		t.Fatal("partial batch was not rolled back")
+	}
+	if raw, err := os.ReadFile(path + ".1"); err != nil || string(raw) != "original" {
+		t.Fatal("existing file was modified")
+	}
+	for _, tc := range []struct{ limit, dest string }{
+		{"1", path + ".1"},
+		{"2", path},
+		{"2", path + ".1"},
+		{"2", filepath.Join(t.TempDir(), "missing", "payload")},
+	} {
+		if _, err := runMuxcat(t, "rmq", "queue", "get", "q1", "--ackmode", "ack_requeue_false", "--limit", tc.limit, "--file", tc.dest); err == nil || s.writeCount("POST", "/api/queues/%2F/q1/get") != 1 {
+			t.Fatal("destructive fetch attempted despite invalid destination")
+		}
+	}
+	for _, msg := range []map[string]any{
+		{"payload": "short", "payload_bytes": json.Number("80001")},
+		{"payload": "x", "payload_encoding": "unknown"},
+		{"payload_bytes": json.Number("0")},
+	} {
+		if _, err := writePayloadFiles(path, []any{msg}); err == nil {
+			t.Fatal("incomplete payload accepted")
+		}
+	}
+	if err := os.WriteFile(path, []byte{0xff}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runMuxcat(t, "rmq", "exchange", "publish", "ex1", "--payload-file", path); err == nil || s.writeCount("POST", "/api/exchanges/%2F/ex1/publish") != 0 {
+		t.Fatal("binary input was silently sent as text")
+	}
+}
+
+func TestSparseStatisticsAndBindingFilters(t *testing.T) {
+	if got := uptimeStr(json.Number("86400000000000")); got != "1000000d0h" {
+		t.Errorf("uptime overflow: %q", got)
+	}
+	setupEnv(t)
+	s := &rmqServer{Server: httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.EscapedPath() {
+		case "/api/queues":
+			writeJSON(w, `[{"name":"demo","vhost":"/","messages":18446744073709551615,"messages_ready":0,"memory":34624}]`)
+		case "/api/consumers":
+			writeJSON(w, `[{"queue":{"name":"demo","vhost":"/"},"ack_required":false}]`)
+		case "/api/exchanges/%2F/ex1/bindings/source", "/api/queues/%2F/q1/bindings":
+			writeJSON(w, `[{"destination":"q1"}]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))}
+	t.Cleanup(s.Close)
+	s.addConn(t, "local")
+	for _, tc := range []struct {
+		args []string
+		row  string
+	}{
+		{[]string{"queue", "ls"}, "demo\t/\tclassic\t\t18446744073709551615\t0\t\t\t34624B"},
+		{[]string{"consumer", "ls"}, "demo\t/\t\t\tfalse\t\t"},
+		{[]string{"binding", "ls", "--queue", "q1"}, "\t\tq1\t\t\t"},
+		{[]string{"binding", "ls", "--exchange", "ex1"}, "\t\tq1\t\t\t"},
+	} {
+		out, err := runMuxcat(t, append([]string{"rmq", "--output", "tsv"}, tc.args...)...)
+		if err != nil || !strings.HasSuffix(out, "\n"+tc.row+"\n") {
+			t.Errorf("%v: %q err=%v", tc.args, out, err)
+		}
 	}
 }
 

@@ -119,7 +119,7 @@ func renderFallback(w io.Writer, r *Result, color bool) error {
 				for _, k := range sortedKeys(m) {
 					fmt.Fprintf(&b, "%s: %v\n", k, m[k])
 				}
-				s = strings.TrimRight(b.String(), "\n")
+				s = strings.TrimSuffix(b.String(), "\n")
 			}
 		} else {
 			s = cellString(r.Value)
@@ -166,7 +166,8 @@ func (t tsvRenderer) Render(w io.Writer, r *Result) error {
 	if r.Columns == nil {
 		return renderFallback(w, r, t.color)
 	}
-	if _, err := fmt.Fprintln(w, strings.Join(r.Columns, "\t")); err != nil {
+	writer := NewTSVWriter(w)
+	if err := writer.Write(r.Columns); err != nil {
 		return err
 	}
 	for _, row := range r.Rows {
@@ -174,11 +175,11 @@ func (t tsvRenderer) Render(w io.Writer, r *Result) error {
 		for i, v := range row {
 			cells[i] = r.formatCell(v, i, false)
 		}
-		if _, err := fmt.Fprintln(w, strings.Join(cells, "\t")); err != nil {
+		if err := writer.Write(cells); err != nil {
 			return err
 		}
 	}
-	return nil
+	return writer.Flush()
 }
 
 // plainRenderer renders unadorned aligned text (the non-TTY degraded form).
@@ -211,6 +212,9 @@ func (p plainRenderer) Render(w io.Writer, r *Result) error {
 		}
 	}
 	writeRow := func(cells []string) error {
+		for len(cells) > 0 && cells[len(cells)-1] == "" {
+			cells = cells[:len(cells)-1]
+		}
 		parts := make([]string, len(cells))
 		for i, c := range cells {
 			parts[i] = c
@@ -218,7 +222,7 @@ func (p plainRenderer) Render(w io.Writer, r *Result) error {
 				parts[i] += strings.Repeat(" ", widths[i]-lipgloss.Width(c))
 			}
 		}
-		_, err := fmt.Fprintln(w, strings.TrimRight(strings.Join(parts, "  "), " "))
+		_, err := fmt.Fprintln(w, strings.Join(parts, "  "))
 		return err
 	}
 	if err := writeRow(r.Columns); err != nil {

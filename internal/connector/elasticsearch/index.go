@@ -2,9 +2,10 @@ package elasticsearch
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
 	"net/url"
-	"sort"
-	"strconv"
+	"slices"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -15,8 +16,7 @@ import (
 )
 
 // catJSON fetches a _cat JSON endpoint and decodes the array of row
-// objects. _cat numeric fields arrive as strings; callers convert with
-// catInt/catNum.
+// objects. _cat numeric fields commonly arrive as strings.
 func (c *client) catJSON(ctx context.Context, path string) ([]map[string]any, error) {
 	resp, err := c.do(ctx, "GET", path, nil)
 	if err != nil {
@@ -30,33 +30,18 @@ func (c *client) catJSON(ctx context.Context, path string) ([]map[string]any, er
 	return rows, nil
 }
 
-// catStr reads a _cat string field.
-func catStr(row map[string]any, key string) string {
-	s, _ := row[key].(string)
-	return s
-}
-
-// catInt converts a _cat string field to int64; unparseable or missing
-// values yield 0.
-func catInt(row map[string]any, key string) int64 {
-	n, _ := strconv.ParseInt(catStr(row, key), 10, 64)
-	return n
-}
-
-// catNum converts a _cat string field to a number (int64 when integral,
-// float64 otherwise); unparseable or missing values yield the empty string.
-func catNum(row map[string]any, key string) any {
-	s := catStr(row, key)
-	if s == "" {
-		return ""
+// Preserve nulls and placeholders. Using json.Number avoids rounding large
+// counts and fractional loads through a float64 intermediate.
+func catNum(value any) any {
+	if s, ok := value.(string); ok {
+		var parsed any
+		if jsonutil.Unmarshal([]byte(s), &parsed) == nil {
+			if n, ok := parsed.(json.Number); ok {
+				return n
+			}
+		}
 	}
-	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
-		return n
-	}
-	if f, err := strconv.ParseFloat(s, 64); err == nil {
-		return f
-	}
-	return s
+	return value
 }
 
 func newIndexCmd() *cobra.Command {
@@ -77,6 +62,7 @@ func newIndexLsCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "ls",
 		Short: "List all indices",
+		Long:  "List indices with document counts and sizes. Missing counts are null in JSON.",
 		Args:  cobra.NoArgs,
 		Example: `  muxcat es index ls
   muxcat es index ls --json`,
@@ -94,9 +80,8 @@ func newIndexLsCmd() *cobra.Command {
 			out := make([][]any, 0, len(rows))
 			for _, r := range rows {
 				out = append(out, []any{
-					catStr(r, "index"), catStr(r, "health"), catStr(r, "status"),
-					catInt(r, "docs.count"), catStr(r, "store.size"),
-					catInt(r, "pri"), catInt(r, "rep"),
+					r["index"], r["health"], r["status"], catNum(r["docs.count"]),
+					r["store.size"], catNum(r["pri"]), catNum(r["rep"]),
 				})
 			}
 			return cli.RenderResult(cmd, &output.Result{
@@ -110,7 +95,7 @@ func newIndexLsCmd() *cobra.Command {
 func newIndexShowCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "show <name>",
-		Short: "Show an index's settings, mappings and aliases",
+		Short: "Show settings, mappings and aliases for each matching index",
 		Args:  cli.ExactArgs(1, "<name>", "name"),
 		Example: `  muxcat es index show app-logs
   muxcat es index show app-logs --json`,
@@ -130,63 +115,52 @@ func newIndexShowCmd() *cobra.Command {
 				return output.NewError(output.CodeQueryError,
 					"response is not valid JSON: "+err.Error(), "")
 			}
-			return cli.RenderResult(cmd, &output.Result{
-				Value:    indexSummary(index, body),
-				JSONData: body,
-			}, meta(name, start, false))
+			result := &output.Result{JSONData: body}
+			if len(body) == 1 {
+				for key, doc := range body {
+					result.Value = indexSummary(key, doc)
+				}
+			} else {
+				result.Columns = []string{"index", "shards", "replicas", "field_count", "fields", "aliases"}
+				for _, key := range slices.Sorted(maps.Keys(body)) {
+					summary := indexSummary(key, body[key])
+					var row []any
+					for _, column := range result.Columns {
+						row = append(row, cellValue(summary[column]))
+					}
+					result.Rows = append(result.Rows, row)
+				}
+			}
+			return cli.RenderResult(cmd, result, meta(name, start, false))
 		},
 	}
 }
 
+func sortedNames(m map[string]any) []string {
+	names := slices.AppendSeq([]string{}, maps.Keys(m))
+	slices.Sort(names)
+	return names
+}
+
 // indexSummary extracts the stable parts of GET /<index>: shard/replica
 // settings, top-level mapping fields and alias names.
-func indexSummary(index string, body map[string]any) map[string]any {
+func indexSummary(index string, raw any) map[string]any {
 	value := map[string]any{"index": index}
-	doc, _ := body[index].(map[string]any)
-	if len(body) == 1 {
-		for _, v := range body {
-			doc, _ = v.(map[string]any)
-		}
-	}
+	doc, _ := raw.(map[string]any)
 	if settings, _ := doc["settings"].(map[string]any); settings != nil {
 		if idx, _ := settings["index"].(map[string]any); idx != nil {
-			value["shards"] = catIntStr(idx["number_of_shards"])
-			value["replicas"] = catIntStr(idx["number_of_replicas"])
+			value["shards"] = catNum(idx["number_of_shards"])
+			value["replicas"] = catNum(idx["number_of_replicas"])
 		}
 	}
 	if mappings, _ := doc["mappings"].(map[string]any); mappings != nil {
 		if props, _ := mappings["properties"].(map[string]any); props != nil {
-			fields := make([]string, 0, len(props))
-			for k := range props {
-				fields = append(fields, k)
-			}
-			sort.Strings(fields)
-			value["field_count"] = len(fields)
-			value["fields"] = fields
+			value["field_count"] = len(props)
+			value["fields"] = sortedNames(props)
 		}
 	}
 	if aliases, _ := doc["aliases"].(map[string]any); aliases != nil {
-		names := make([]string, 0, len(aliases))
-		for k := range aliases {
-			names = append(names, k)
-		}
-		sort.Strings(names)
-		value["aliases"] = names
+		value["aliases"] = sortedNames(aliases)
 	}
 	return value
-}
-
-// catIntStr converts a settings value (string or number) to int64.
-func catIntStr(v any) any {
-	switch t := v.(type) {
-	case string:
-		if n, err := strconv.ParseInt(t, 10, 64); err == nil {
-			return n
-		}
-		return t
-	case float64:
-		return int64(t)
-	default:
-		return v
-	}
 }

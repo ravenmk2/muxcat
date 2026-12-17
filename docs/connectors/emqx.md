@@ -4,7 +4,7 @@ EMQX connector 通过 EMQX 5.x 的 HTTP API（`/api/v5`）接入，实现为纯 
 
 API 核对的权威来源：EMQX 5.8.6 开源版实例实测 + 官方 HTTP API 文档。
 
-指标和统计计数在文本和 JSON 输出中保留服务端整数精度。
+指标和统计计数在文本和 JSON 输出中保留服务端整数精度。节点运行时间保留毫秒，缺失的连接数在 JSON 中显示为 null。
 
 ## 配置模型（emqx.json）
 
@@ -80,7 +80,7 @@ EMQX 5.x 没有 `/api/v5/routes`（404）；路由表即 `/api/v5/topics`。
 emqx pub <topic> (--payload s | --file f) [--qos 0|1|2] [--retain]
 ```
 
-- `--payload` 与 `--file` 二选一，`-` 读 stdin（TTY 下拒绝并报 `MISSING_ARGUMENT`）。请求体 `{topic, payload, qos, retain, payload_encoding}` → `POST /api/v5/publish`；payload 默认 `payload_encoding:"plain"`，**非 UTF-8 二进制自动转 base64**（`payload_encoding:"base64"`，5.8.6 的 `/publish` 会校验 plain payload 为 UTF-8，否则 400）。
+- `--payload` 与 `--file` 二选一，显式空字符串可配合 `--retain` 清除保留消息，`-` 读 stdin（TTY 下拒绝并报 `MISSING_ARGUMENT`）。请求体 `{topic, payload, qos, retain, payload_encoding}` → `POST /api/v5/publish`；payload 默认 `payload_encoding:"plain"`，**非 UTF-8 二进制自动转 base64**（`payload_encoding:"base64"`，5.8.6 的 `/publish` 会校验 plain payload 为 UTF-8，否则 400）。
 - **202 + `{"message":"no_matching_subscribers","reason_code":16}` 属正常结果**（无订阅者匹配），渲染为 data（含 `status`、`message`、`reason_code`），不报错；200 同理（响应体字段并入 data）。
 - **写管控**：readonly 连接报 `READONLY_VIOLATION`。
 
@@ -103,8 +103,8 @@ emqx pub <topic> (--payload s | --file f) [--qos 0|1|2] [--retain]
 
 | 命令 | 参数 / flag | 端点 | data 形状 |
 |---|---|---|---|
-| `emqx retained ls` | — | `GET /api/v5/mqtt/retainer/messages`（分页） | 列 `topic, msgid, from_clientid, from_username, publish_at` |
-| `emqx retained show <topic>` | — | `GET /api/v5/mqtt/retainer/message/:topic`（path escape） | 服务端响应（Value）；**payload 为 base64，UTF-8 文本自动解码显示**（非 UTF-8 保持 base64 并标注），截断到 4KB 时标注 `payload_truncated/note` |
+| `emqx retained ls` | — | `GET /api/v5/mqtt/retainer/messages`（分页） | 列 `topic, msgid, from_clientid, from_username, publish_at, qos` |
+| `emqx retained show <topic>` | — | `GET /api/v5/mqtt/retainer/message/:topic`（path escape） | 服务端响应（Value）；**payload 为 base64，UTF-8 文本自动解码显示**（非 UTF-8 保持 base64 并标注），文本模式预览上限 4 KiB，截断时标注 `payload_truncated/note`，JSON 保留完整载荷并标注 `payload_encoding` |
 | `emqx retained rm <topic>` | — | `DELETE /api/v5/mqtt/retainer/message/:topic` | `{topic, deleted: true}` + Message；**写管控** |
 
 ## 双凭据认证选路
@@ -132,7 +132,7 @@ v1 命令集内所有端点两对凭据均可用；仅 `/api_key`、`/users` 管
 | `pub` 的 202 no_matching_subscribers | 不报错（渲染为 data） | 0 |
 | 凭据对不完整 / url 含 userinfo / `--qos` 越界 | `CONFIG_INVALID` / `MISSING_ARGUMENT` | 2 |
 
-分页：列表端点统一 `page`/`limit` 参数 + `meta{count,limit,page,hasnext}`；单页取 `min(剩余, 100)`，按 `hasnext` 翻页至全局 `--limit`，截断时 envelope `meta.truncated=true`。
+分页：列表端点统一 `page`/`limit` 参数 + `meta{count,limit,page,hasnext}`；同一轮固定页长为 `min(--limit, 100)`（不限量时取 100），优先按 `hasnext` 翻页，缺省时以 `count` 判断是否继续，最后在本地裁到全局 `--limit`，截断时 envelope `meta.truncated=true`。
 
 ## 已知限制
 
@@ -140,7 +140,7 @@ v1 命令集内所有端点两对凭据均可用；仅 `/api_key`、`/users` 管
 - API Key 凭据不能管理 `/api_key` 与 `/users`（这两类端点强制 dashboard JWT；v1 不涉及）。
 - EMQX 5.8.6 创建 API Key 不传 `desc` 触发 INTERNAL_ERROR bug（v1 不涉及 apikey 管理，仅记录）。
 - HTTP API 无消息消费能力（订阅/拉取消息需 MQTT 客户端，不在本 connector 范围）。
-- `retained show` 的 payload 服务端为 base64 编码：UTF-8 文本自动解码显示，非 UTF-8 保持 base64 并附 note；超 4KB 截断并标注，防大二进制刷屏。
+- `retained show` 的 payload 服务端为 base64 编码：UTF-8 文本自动解码显示，非 UTF-8 保持 base64 并附 note；文本预览按完整字符截断，JSON 通过 `plain` 或 `base64` 标记编码。
 - 单次响应体上限 64MB。
 - 写操作守卫只有 readonly 连接（`READONLY_VIOLATION`），不设 `--yes` 确认（显式命令即意图）。
 - TLS 由 url scheme 决定，不支持自定义 CA / 跳过证书校验（后续迭代按需加）。

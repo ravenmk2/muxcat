@@ -633,6 +633,101 @@ func TestPubSubLoopV5(t *testing.T) {
 	pubSubLoop(t, "v5")
 }
 
+type refuseAck struct {
+	mochi.HookBase
+	packet byte
+}
+
+func (h *refuseAck) Provides(b byte) bool { return b == mochi.OnPacketEncode }
+
+func (h *refuseAck) OnPacketEncode(_ *mochi.Client, pk packets.Packet) packets.Packet {
+	if pk.FixedHeader.Type == h.packet {
+		switch h.packet {
+		case packets.Suback:
+			pk.ReasonCodes = []byte{0x80}
+		case packets.Pubcomp:
+			pk.ReasonCode = 0x92
+		default:
+			pk.ReasonCode = 0x87
+		}
+		pk.Properties.ReasonString = "s3cret"
+	}
+	return pk
+}
+
+func TestRefusedAcknowledgments(t *testing.T) {
+	for _, tc := range []struct {
+		name, version string
+		packet        byte
+	}{
+		{"v3 subscribe", "3", packets.Suback},
+		{"v5 subscribe", "5", packets.Suback},
+		{"v5 publish QoS 1", "5", packets.Puback},
+		{"v5 publish QoS 2 PUBREC", "5", packets.Pubrec},
+		{"v5 publish QoS 2 PUBCOMP", "5", packets.Pubcomp},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupEnv(t)
+			addr := startBrokerWithHook(t, nil, &refuseAck{packet: tc.packet})
+			addTestConn(t, "mqtt", "conn", "add", "demo", "--url", "mqtt://"+addr, "--protocol-version", tc.version)
+			args := []string{"mqtt", "sub", "test", "--timeout", "2s"}
+			if tc.packet != packets.Suback {
+				qos := "2"
+				if tc.packet == packets.Puback {
+					qos = "1"
+				}
+				args = []string{"mqtt", "pub", "test", "--payload", "example", "--qos", qos, "--timeout", "2s"}
+			}
+			out, stderr, err := runMuxcatSE(t, args...)
+			if err == nil || output.ToError(err).Code != output.CodeQueryError || out != "" {
+				t.Fatal("expected rejection without a success summary")
+			}
+			if strings.Contains(err.Error()+stderr, "s3cret") {
+				t.Fatal("broker reason leaked")
+			}
+		})
+	}
+}
+
+func TestFilePayloads(t *testing.T) {
+	setupEnv(t)
+	addr := startBroker(t)
+	addTestConn(t, "mqtt", "conn", "add", "demo", "--url", "mqtt://"+addr, "--protocol-version", "5")
+	dir := t.TempDir()
+	payload := bytes.Repeat([]byte{0xff, '\t', '\n', 0}, publishPayloadFileLimit/4)
+	file := filepath.Join(dir, "input.bin")
+	if err := os.WriteFile(file, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runJSON(t, "mqtt", "pub", "topic", "--payload-file", file, "--qos", "2", "--retain")
+	runJSON(t, "mqtt", "sub", "topic", "--qos", "2", "--file", dir, "--timeout", "3s")
+	target := filepath.Join(dir, "topic-0.bin")
+	if got, err := os.ReadFile(target); err != nil || !bytes.Equal(got, payload) {
+		t.Fatal("binary payload changed during round trip")
+	}
+	if err := os.WriteFile(file, append(payload, 0), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runMuxcat(t, "mqtt", "pub", "topic", "--payload-file", file); err == nil || output.ToError(err).Code != output.CodeConfigInvalid {
+		t.Fatal("accepted an oversized payload file")
+	}
+	if _, err := writePayloads(dir, "topic", []Message{{Payload: []byte("new")}}); err == nil {
+		t.Fatal("overwrote an existing file")
+	}
+	if got, err := os.ReadFile(target); err != nil || !bytes.Equal(got, payload) {
+		t.Fatal("existing payload was altered")
+	}
+	if err := os.Rename(target, filepath.Join(dir, "topic-1.bin")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writePayloads(dir, "topic", []Message{{}, {}}); err == nil {
+		t.Fatal("expected a collision on the second file")
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatal("failed batch left its first output behind")
+	}
+}
+
 // clientIDRecorder is a mochi hook recording the client id of every
 // connection, in connect order.
 type clientIDRecorder struct {

@@ -47,14 +47,14 @@ API 核对的权威来源：Jenkins 实例自身的 `/api/` 文档入口 + 官�
 
 | 命令 | 参数 / flag | 端点 | data 形状 |
 |---|---|---|---|
-| `jk job ls` | `--folder F`（从该 folder 开始列）、`--class C`（按 class 列筛选，如 `workflow-job`；客户端筛选，folder 递归不受影响） | `GET {prefix}/api/json?tree=jobs[name,fullName,url,color,buildable,lastBuild[number,result,timestamp]]` | `--json` 为入口响应原样；文本列 `full_name, class, status, last_build` |
+| `jk job ls` | `--folder F`（从该 folder 开始列）、`--class C`（按 class 列筛选，如 `workflow-job`；客户端筛选，folder 递归不受影响） | `GET {prefix}/api/json?tree=jobs[name,fullName,url,color,buildable,lastBuild[number,result,timestamp,building]]` | `--json` 为入口响应保留原字段，另附 `listing`，按递归顺序应用 `--class` 和 `--limit`；文本列 `full_name, class, status, last_build` |
 | `jk job show <job>` | — | `GET /job/.../api/json?tree=displayName,...,property[parameterDefinitions[...]]` | `--json` 为结构化 Value（参数默认值已脱敏）；文本为 `key: value` 列表，嵌套结构紧凑 JSON |
 | `jk job build <job>` | `--param k=v`（可重复）、`--wait`、`--wait-timeout`（默认 10m） | 先 `GET /job/.../api/json?tree=property[parameterDefinitions[name]]` 探测是否参数化：参数化（含 multibranch 分支 job）→ `POST buildWithParameters`（无 `--param` 时 query 为空，按默认值触发——参数化 job 的裸 `POST /build` 会被 Stapler 以 400 "Nothing is submitted" 拒绝）；非参数化 → `POST /build`（此时仍带 `--param` 走 buildWithParameters，服务端 400 原样上浮）。探测失败（如 404）直接上浮 | 无 `--wait`：`{queued, queue_id, queue_url}`；`--wait`：构建汇总 `{job, number, result, duration, url, timestamp}`（见「--wait 语义」） |
 | `jk job enable <job>` / `jk job disable <job>` | — | `POST /job/.../enable\|disable`（Jenkins 应答 302 跳 job 页，http client 自动跟随） | `{job, enabled: true\|false}` + Message |
 
-- `job ls` 对 folder（含 multibranch，`_class` 匹配）按 fullName 递归拉取，最大递归深度 10（防失控）。
+- `job ls` 对 folder（含 multibranch，`_class` 匹配）按 fullName 递归拉取，最大递归深度 10。缺少 fullName 时按父目录和 name 拼接。命中深度或行数限制时设置 `meta.truncated`。
 - `class` 列把 Java 类名简化为 `folder` / `workflow-job` / `freestyle` / `multibranch` / `matrix` 等；`status` 列映射 color 球：`blue→success`、`red→failed`、`yellow→unstable`、`aborted/disabled/not_built`，`_anime` 后缀统一为 `building`。
-- **参数默认值脱敏**：`type` 含 `Password` 的参数默认值显示为 `***`（空值保持空，保留"是否已设置"的可判断性）；`--json` 同样脱敏（不回传服务端原值）。
+- **参数默认值脱敏**：参数名、类型或类名匹配 `(?i)password|secret|token|key|credential` 时，默认值显示为 `***`（空值保持空，保留"是否已设置"的可判断性）；`--json` 同样脱敏（不回传服务端原值）。
 - `conn show` / `job show` / `build show` 的 `key: value` 文本输出在 TTY 彩色开启时按 YAML 语法高亮（`Result.Syntax = "yaml"`）；`--json`、非 TTY、`NO_COLOR`/`--no-color` 下自动退化为无高亮原文。
 
 ### build 组
@@ -64,13 +64,14 @@ build 引用支持别名：`last`→`lastBuild`、`lastSuccessful`、`lastFailed
 | 命令 | 参数 / flag | 端点 | data 形状 |
 |---|---|---|---|
 | `jk build ls <job>` | — | `GET /job/.../api/json?tree=builds[number,result,timestamp,duration,url,building]` | `--json` 原样；文本列 `number, result, timestamp(含毫秒及 UTC 偏移的本地时间), duration(人性化), url`，building 中的 build result 显示 `BUILDING` |
-| `jk build show <job> <n\|alias>` | — | `GET /job/.../{ref}/api/json?tree=...,actions[parameters[name,value,_class],causes[shortDescription]],artifacts[...],changeSet[...]` | 结构化 Value：基本信息 + parameters + causes + artifacts + changes |
+| `jk build show <job> <n\|alias>` | — | `GET /job/.../{ref}/api/json?tree=...,actions[parameters[name,value,_class],causes[shortDescription]],artifacts[...],changeSet[...],changeSets[...]` | 结构化 Value：基本信息 + parameters + causes + artifacts + changes |
 | `jk build log <job> <n\|alias>` | `--full`、`--follow`、`--wait-timeout`（默认 10m） | `GET /job/.../{ref}/logText/progressiveText?start=N` | 文本直接输出日志原文；`--json` 为 `{job, build, size, truncated, log}` |
 | `jk build stop <job> <n\|alias>` | — | `POST /job/.../{ref}/stop`（302 跳 build 页，自动跟随） | `{job, number, stopped: true}` + Message |
 
-- **参数值脱敏**：参数名匹配 `(?i)password|secret|token|key` 或参数 `_class` 为 PasswordParameter 时，值显示 `***`（空值保持空）；`--json` 同样脱敏。
-- `build log` 默认只保留末尾 **200 行**（全局 `--limit` 显式设置时覆盖该数值；`--limit 0` 或 `--full` 输出全部），被截断时首行标注 `... (showing last N lines, --full for all)`。
-- **--follow 输出模型**：先按上述规则输出当前 tail（`--full` 则先输出全量），然后从 `size` 偏移循环 `progressiveText?start=size` 轮询增量（间隔 1s，读 `X-Text-Size`/`X-More-Data`），直到日志完整（build 结束的 log 直接退出）。文本模式增量块到达即写 stdout（真正跟随）；`--json` 无法流式，收集全部增量后输出单个 envelope（`truncated=false`，log 为完整日志）。`--wait-timeout` 到期报 `TIMEOUT`（文本模式已流出的部分保留在 stdout）。
+- Pipeline 的 `build show` 按顺序合并所有 `changeSets`。无记录时读取传统 `changeSet`，避免重复。超过 Go duration 范围的耗时用原始毫秒数加 `ms` 表示。
+- **参数值脱敏**：参数名或参数 `_class` 匹配 `(?i)password|secret|token|key|credential` 时，值显示 `***`（空值保持空）；`--json` 同样脱敏。
+- `build log` 默认只保留末尾 **200 行**（全局 `--limit` 显式设置时覆盖该数值；`--limit 0` 或 `--full` 输出全部），保留空行和原始行尾。截断提示只在文本输出首行标注 `... (showing last N lines, --full for all)`。
+- **--follow 输出模型**：先按上述规则输出当前 tail（`--full` 则先输出全量），然后从 `size` 偏移循环 `progressiveText?start=size` 轮询增量（别名在跟随前固定为构建号，间隔 1s，读 `X-Text-Size`/`X-More-Data`），直到日志完整（build 结束的 log 直接退出）。文本模式增量块到达即写 stdout（真正跟随）；`--json` 无法流式，收集全部增量后输出单个 envelope（`truncated=false`，log 为完整日志）。`--wait-timeout` 到期报 `TIMEOUT`（文本模式已流出的部分保留在 stdout）。非 UTF-8 日志在 JSON 中采用 `log_encoding=base64`。跟随时以服务端偏移为准，空块允许无偏移，偏移倒退或非空块未给出有效递增偏移时返回错误。轮询失败的 JSON envelope 在 `data` 中保留已收集日志并标明截断。
 
 ### --wait 语义
 
@@ -86,13 +87,13 @@ build 引用支持别名：`last`→`lastBuild`、`lastSuccessful`、`lastFailed
 
 | 命令 | 端点 | data 形状 |
 |---|---|---|
-| `jk queue ls` | `GET /queue/api/json?tree=items[id,task[fullName,url],why,blocked,buildable,stuck,inQueueSince]` | `--json` 原样；文本列 `id, job, why, waiting(按 inQueueSince 换算), state(stuck>blocked>buildable>pending)` |
+| `jk queue ls` | `GET /queue/api/json?tree=items[id,task[fullName,name,url],why,blocked,buildable,stuck,inQueueSince]` | `--json` 原样；文本列 `id, job（fullName 缺失时取 name）, why, waiting(按 inQueueSince 换算), state(stuck>blocked>buildable>pending)` |
 
 ### node 组
 
 | 命令 | 端点 | data 形状 |
 |---|---|---|
-| `jk node ls` | `GET /computer/api/json?tree=computer[displayName,offline,temporarilyOffline,idle,numExecutors,executors[currentExecutable[...]],description]` | `--json` 原样；文本列 `name, status(online/offline/temp-offline), idle, executors(busy/total), description` |
+| `jk node ls` | `GET /computer/api/json?tree=computer[displayName,offline,temporarilyOffline,idle,numExecutors,executors[currentExecutable[...]],description]` | `--json` 原样；文本列 `name, status(online/offline/temp-offline), idle, executors(busy/total，缺少忙碌信息时为 ?/total), description` |
 
 ### request
 
@@ -104,7 +105,7 @@ jk request <method> <path> [--file <path|->] [--content-type <mime>]
 
 - method 枚举 `GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS`（大小写不敏感）；path 必须以 `/` 开头，原样拼接实例 baseURL（如 `/job/my-job/api/json`）。
 - `--file` 提供请求体（`-` 读 stdin）；有 body 时默认 `Content-Type: application/json`，`--content-type` 显式覆盖（如向 `/createItem` 提交 job 定义需要 `text/xml`）。
-- **完成的 HTTP 交换不论状态码都原样报告**：data 为 `{status, headers, body}`（body 按响应 Content-Type 解析为 JSON 值，否则字符串）；只有传输层失败（连接失败/超时）才产生错误。
+- **完成的 HTTP 交换不论状态码都原样报告**：data 为 `{status, headers, body}`（body 按响应 Content-Type 解析为 JSON 值，否则字符串，非 UTF-8 响应使用 Base64 并附带 `body_encoding=base64`）；只有传输层失败（连接失败/超时）才产生错误。
 - 非 GET/HEAD 自动携带 CSRF crumb（见下节），写端点因此也可达（建 job：`jk request POST "/createItem?name=x" --content-type text/xml --file config.xml`；删 job：`jk request POST /job/x/doDelete`）。
 - **readonly 连接仅允许 GET/HEAD**，其余方法报 `READONLY_VIOLATION`（退出码 5）。
 
@@ -136,7 +137,7 @@ crumb 获取的其他失败不阻断真实请求——让真实请求自己的�
 ## 已知限制
 
 - `job ls` folder 递归深度上限 10。
-- 单次响应体上限 64MB（含大日志；超大日志用 tail/--limit 控制输出行数，`--follow` 文本模式流式输出不受行数限制）。
+- 单次响应体上限 64MB（含大日志；tail/--limit 仅控制已接收的输出行数，`--follow` 文本模式流式输出不受行数限制）。
 - `--wait`/`--follow` 为客户端轮询（queue 2s / build 1s / log 1s 间隔），非 WebSocket/推送；轮询间隔不可配置。
 - 写操作守卫只有 readonly 连接（`READONLY_VIOLATION`），不设 `--yes` 确认（显式命令即意图）。
 - TLS 由 url scheme 决定，不支持自定义 CA / 跳过证书校验（后续迭代按需加）。

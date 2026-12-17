@@ -273,6 +273,12 @@ func newNcServer(t *testing.T, flavor int) *ncServer {
 		} else {
 			accurate = q.Get("search") == "accurate"
 		}
+		matchID, errID := compileWildcard(dataIDFilter)
+		matchGroup, errGroup := compileWildcard(groupFilter)
+		if errID != nil || errGroup != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		var items []map[string]any
 		for k := range s.configs {
 			parts := strings.Split(k, "\x02")
@@ -284,11 +290,11 @@ func newNcServer(t *testing.T, flavor int) *ncServer {
 					if dataIDFilter != parts[0] {
 						continue
 					}
-				} else if !wildcardMatch(dataIDFilter, parts[0]) {
+				} else if !matchID.MatchString(parts[0]) {
 					continue
 				}
 			}
-			if groupFilter != "" && !wildcardMatch(groupFilter, parts[1]) {
+			if groupFilter != "" && !matchGroup.MatchString(parts[1]) {
 				continue
 			}
 			switch {
@@ -658,7 +664,7 @@ func TestConfigCRUDV2(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get failed: %v\n%s", err, out)
 	}
-	if strings.TrimRight(out, "\n") != strings.TrimRight(content, "\n") {
+	if out != content {
 		t.Fatalf("get content mismatch:\n%s", out)
 	}
 	env := runJSON(t, "nacos", "config", "get", "app.yaml")
@@ -1166,5 +1172,73 @@ func TestSchemaValidation(t *testing.T) {
 	invalidConn := []byte(`{"version":1,"connections":{"local":{"instance":"local","token":"enc:v1:x"}}}`)
 	if err := schema.Validate(FileName, invalidConn); err == nil {
 		t.Fatal("config with unknown connection field accepted")
+	}
+}
+
+func TestListingAcrossPages(t *testing.T) {
+	setupEnv(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if strings.Contains(r.URL.Path, "/v1/cs/") {
+			id := "first"
+			if q.Get("pageNo") == "2" {
+				id = "last"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"totalCount": 2, "pageItems": []any{map[string]any{"dataId": id, "group": "DEFAULT_GROUP"}}})
+			return
+		}
+		if q.Get("pageSize") != "500" {
+			t.Error("page size changed between requests")
+		}
+		if q.Get("pageNo") == "2" && q.Get("namespaceId") == "broken" {
+			w.WriteHeader(500)
+			return
+		}
+		start, end := 0, 500
+		if q.Get("pageNo") == "2" {
+			start, end = 500, 502
+		}
+		var items []any
+		for i := start; i < end; i++ {
+			items = append(items, map[string]any{"name": fmt.Sprintf("OTHER@@svc%d", i)})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "message": "success", "data": map[string]any{"totalCount": 502, "pageItems": items}})
+	}))
+	defer srv.Close()
+	for _, version := range []string{"2", "3"} {
+		if _, err := runMuxcat(t, "nacos", "conn", "add", "v"+version, "--skip-test", "--url", srv.URL, "--version", version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := runMuxcat(t, "nacos", "config", "ls", "-c", "v2", "--data-id", "la?t", "--limit", "1", "--output", "tsv")
+	if err != nil || out != "dataId\tgroup\ttype\nlast\tDEFAULT_GROUP\t\n" {
+		t.Fatalf("%q %v", out, err)
+	}
+	for limit, want := range map[string]int{"0": 502, "501": 501} {
+		env := runJSON(t, "nacos", "service", "ls", "-c", "v3", "--limit", limit, "-g", "OTHER")
+		rows := env["data"].(map[string]any)["rows"].([]any)
+		if len(rows) != want || env["meta"].(map[string]any)["truncated"] != (limit == "501") {
+			t.Fatalf("limit %s: got %d rows", limit, len(rows))
+		}
+		next := rows[500].([]any)
+		if next[0] != "svc500" || next[1] != "OTHER" {
+			t.Fatal("incorrect service pagination")
+		}
+	}
+	_, err = runMuxcat(t, "nacos", "service", "ls", "-c", "v3", "--namespace", "broken", "--json")
+	if err == nil || output.ToError(err).Data == nil || !output.ToError(err).Meta.Truncated {
+		t.Fatal("missing partial result")
+	}
+}
+
+func TestListValidationAndExactWeights(t *testing.T) {
+	for _, v := range []any{nil, "2.5", "9223372036854775808"} {
+		if _, err := pageTotal(map[string]any{"count": v}); err == nil {
+			t.Fatal("invalid count accepted")
+		}
+	}
+	hosts, err := parseHosts([]any{map[string]any{"weight": "0.1234567890123456789"}})
+	if err != nil || hosts[0].Weight != json.Number("0.1234567890123456789") || hosts[0].Enabled != nil {
+		t.Fatal("instance value mismatch")
 	}
 }

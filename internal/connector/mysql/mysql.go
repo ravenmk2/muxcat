@@ -96,7 +96,8 @@ func dsn(inst Instance, conn Connection, dbOverride string) (string, error) {
 	if dbOverride != "" {
 		cfg.DBName = dbOverride
 	}
-	cfg.ParseTime = true
+	// Preserve zero and incomplete dates until we can validate them.
+	cfg.ParseTime = false
 	cfg.MultiStatements = false
 	if inst.TLS {
 		cfg.TLSConfig = "true"

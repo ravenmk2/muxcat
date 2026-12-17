@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -97,5 +98,43 @@ func TestRabbitMQExactQueueArgument(t *testing.T) {
 	localCommand(t, "", "rabbitmq", "queue", "declare", "example", "--args", `{"x-max-length-bytes":9007199254740993}`)
 	if body := <-request; !strings.Contains(body, `"x-max-length-bytes":9007199254740993`) {
 		t.Fatal(body)
+	}
+}
+
+func TestRawHTTPBinaryRoundTrip(t *testing.T) {
+	t.Setenv("MUXCAT_HOME", t.TempDir())
+	raw := []byte{0xff, 0, 0x80}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || !bytes.Equal(body, raw) {
+			t.Error("request body differs from supplied input")
+		}
+		w.Header().Set("Set-Cookie", "s3cret")
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+	for _, name := range []string{"es", "o2", "jenkins", "rabbitmq"} {
+		t.Run(name, func(t *testing.T) {
+			localCommand(t, "", name, "conn", "add", "local", "--skip-test", "--url", server.URL)
+			root := cli.NewRoot("test")
+			var out bytes.Buffer
+			root.SetOut(&out)
+			root.SetIn(bytes.NewReader(raw))
+			root.SetArgs([]string{name, "request", "GET", "/echo", "--file", "-", "--json"})
+			if err := root.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			var env struct {
+				Data struct {
+					Body     []byte
+					Encoding string `json:"body_encoding"`
+				}
+			}
+			if err := json.Unmarshal(out.Bytes(), &env); err != nil || !bytes.Equal(env.Data.Body, raw) ||
+				env.Data.Encoding != "base64" || strings.Contains(out.String(), "s3cret") {
+				t.Fatal("binary response or credential masking mismatch")
+			}
+		})
 	}
 }

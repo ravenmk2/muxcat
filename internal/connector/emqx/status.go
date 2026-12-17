@@ -58,9 +58,9 @@ func newStatusCmd() *cobra.Command {
 				nodeRows = append(nodeRows, map[string]any{
 					"node":             strOf(n, "node"),
 					"status":           strOf(n, "node_status"),
-					"uptime":           fmtUptime(intOf(n, "uptime")),
-					"connections":      intOf(n, "connections"),
-					"live_connections": intOf(n, "live_connections"),
+					"uptime":           fmtUptime(n["uptime"]),
+					"connections":      numericField(n["connections"]),
+					"live_connections": numericField(n["live_connections"]),
 				})
 			}
 			return cli.RenderResult(cmd, &output.Result{Value: map[string]any{

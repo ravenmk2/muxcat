@@ -1,6 +1,7 @@
 package rabbitmq
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -50,10 +51,10 @@ func newNodeLsCmd() *cobra.Command {
 			for _, item := range arr {
 				n := obj(item)
 				rows = append(rows, []any{
-					str(n["name"]), boolOf(n["running"]),
+					str(n["name"]), n["running"],
 					str(n["type"]),
 					megaBytes(n["mem_used"]), megaBytes(n["disk_free"]),
-					numOf(n["fd_used"]), numOf(n["sockets_used"]),
+					n["fd_used"], n["sockets_used"],
 					uptimeStr(n["uptime"]),
 				})
 			}
@@ -97,11 +98,17 @@ func newNodeShowCmd() *cobra.Command {
 	}
 }
 
-// megaBytes renders a byte count as MiB, e.g. "512MiB"; "" when absent.
+// megaBytes uses MiB only when that unit preserves the exact byte count.
 func megaBytes(v any) string {
 	f, ok := jsonutil.Int64(v)
 	if !ok {
+		if n, ok := v.(json.Number); ok {
+			return n.String() + "B"
+		}
 		return ""
+	}
+	if f%(1<<20) != 0 {
+		return fmt.Sprintf("%dB", f)
 	}
 	return fmt.Sprintf("%dMiB", f>>20)
 }
@@ -112,14 +119,16 @@ func uptimeStr(v any) string {
 	if !ok {
 		return ""
 	}
-	d := time.Duration(f) * time.Millisecond
+	seconds := f / 1000
+	minutes := seconds / 60
+	hours := minutes / 60
 	switch {
-	case d >= 24*time.Hour:
-		return fmt.Sprintf("%dd%dh", int(d.Hours())/24, int(d.Hours())%24)
-	case d >= time.Hour:
-		return fmt.Sprintf("%dh%dm", int(d.Hours()), int(d.Minutes())%60)
-	case d >= time.Minute:
-		return fmt.Sprintf("%dm%ds", int(d.Minutes()), int(d.Seconds())%60)
+	case hours >= 24:
+		return fmt.Sprintf("%dd%dh", hours/24, hours%24)
+	case hours >= 1:
+		return fmt.Sprintf("%dh%dm", hours, minutes%60)
+	case minutes >= 1:
+		return fmt.Sprintf("%dm%ds", minutes, seconds%60)
 	}
-	return fmt.Sprintf("%ds", int(d.Seconds()))
+	return fmt.Sprintf("%ds", seconds)
 }

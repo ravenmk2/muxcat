@@ -416,12 +416,6 @@ func boolOf(v any) bool {
 	return b
 }
 
-// numOf reads a decoded JSON number field as int64.
-func numOf(v any) int64 {
-	f, _ := jsonutil.Int64(v)
-	return f
-}
-
 // obj reads a decoded JSON object field.
 func obj(v any) map[string]any {
 	m, _ := v.(map[string]any)

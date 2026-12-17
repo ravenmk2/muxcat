@@ -77,7 +77,7 @@ func newUserLsCmd() *cobra.Command {
 			for _, item := range arr {
 				u := obj(item)
 				rows = append(rows, []any{
-					str(u["name"]), userTags(u["tags"]), boolOf(u["is_internal"]),
+					str(u["name"]), userTags(u["tags"]), u["is_internal"],
 				})
 			}
 			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))

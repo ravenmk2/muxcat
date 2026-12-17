@@ -57,9 +57,9 @@ func newVhostLsCmd() *cobra.Command {
 					}
 				}
 				rows = append(rows, []any{
-					str(v["name"]), boolOf(v["tracing"]),
-					numOf(v["messages"]), numOf(v["messages_ready"]),
-					numOf(v["messages_unacknowledged"]),
+					str(v["name"]), v["tracing"],
+					v["messages"], v["messages_ready"],
+					v["messages_unacknowledged"],
 					str(v["description"]), strings.Join(tags, ","),
 				})
 			}

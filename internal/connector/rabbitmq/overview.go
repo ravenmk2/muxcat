@@ -1,13 +1,13 @@
 package rabbitmq
 
 import (
+	"encoding/json"
 	"sort"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
-	"github.com/ravenmk2/muxcat/internal/jsonutil"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
@@ -64,7 +64,7 @@ func overviewRows(m map[string]any) [][]any {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			if f, ok := jsonutil.Int64(totals[k]); ok {
+			if f, ok := totals[k].(json.Number); ok {
 				rows = append(rows, []any{k, f})
 			}
 		}

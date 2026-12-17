@@ -2,7 +2,9 @@ package etcd
 
 import (
 	"context"
+	"encoding/json"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	clientv3 "go.etcd.io/etcd/client/v3"
@@ -10,6 +12,17 @@ import (
 	"github.com/ravenmk2/muxcat/internal/cli"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
+
+// etcd accepts arbitrary bytes. Keep text output byte-for-byte and tag
+// non-UTF-8 values in JSON so they cannot collide with literal strings.
+type kvBytes string
+
+func (s kvBytes) MarshalJSON() ([]byte, error) {
+	if utf8.ValidString(string(s)) {
+		return json.Marshal(string(s))
+	}
+	return json.Marshal(map[string][]byte{"base64": []byte(s)})
+}
 
 // resolveTarget loads the config and resolves a connection from
 // -c/--conn (falling back to defaultConnection).
@@ -51,7 +64,8 @@ key under a prefix with --prefix. Both forms render the same row shape
 --keys-only omits the value column). --rev reads at a historical
 revision; --limit caps prefix results (meta.truncated tells you the
 listing stopped early). --bare prints just the value for scripts
-(single-key form only).`,
+(single-key form only). JSON represents non-UTF-8 keys and values
+as {"base64":"..."} objects.`,
 		Args: cli.ExactArgs(1, "<key>", "key"),
 		Example: `  muxcat etcd get mykey
   muxcat etcd get mykey --bare
@@ -104,7 +118,7 @@ listing stopped early). --bare prints just the value for scripts
 			if bare {
 				var value any
 				if resp.Count > 0 {
-					value = string(resp.Kvs[0].Value)
+					value = kvBytes(resp.Kvs[0].Value)
 				}
 				return cli.RenderResult(cmd, &output.Result{
 					Value: map[string]any{"value": value},
@@ -118,9 +132,9 @@ listing stopped early). --bare prints just the value for scripts
 			}
 			rows := make([][]any, 0, len(resp.Kvs))
 			for _, kv := range resp.Kvs {
-				row := []any{string(kv.Key)}
+				row := []any{kvBytes(kv.Key)}
 				if !keysOnly {
-					row = append(row, string(kv.Value))
+					row = append(row, kvBytes(kv.Value))
 				}
 				row = append(row, kv.CreateRevision, kv.ModRevision, kv.Version, kv.Lease)
 				rows = append(rows, row)
@@ -147,7 +161,7 @@ management itself is out of scope. Counts as a write: readonly
 connections reject it.`,
 		Args: cli.ExactArgs(2, "<key> <value>", "key", "value"),
 		Example: `  muxcat etcd put mykey hello
-  muxcat etcd put /services/api healthy --lease-id 694d7b1e2b2a0f0a`,
+  muxcat etcd put /services/api healthy --lease-id 42`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			leaseID, _ := cmd.Flags().GetInt64("lease-id")

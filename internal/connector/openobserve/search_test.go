@@ -35,7 +35,7 @@ SELECT substring(coalesce(body, ', FROM'), 1, 105) AS resp,
 		"NULL\tNULL\tNULL\tNULL\t0\t\tNULL",
 	}
 	out, err := runMuxcat(t, "o2", "query", sql, "--output", "tsv")
-	if err != nil || strings.TrimSpace(out) != strings.Join(lines, "\n") {
+	if err != nil || strings.TrimSpace(out) != "Warning: OpenObserve returned partial results\n"+strings.Join(lines, "\n") {
 		t.Fatalf("tsv: %v\n%s", err, out)
 	}
 	out, err = runMuxcat(t, "o2", "query", sql, "--output", "table")
@@ -43,8 +43,11 @@ SELECT substring(coalesce(body, ', FROM'), 1, 105) AS resp,
 		t.Fatalf("table: %v\n%s", err, out)
 	}
 	out, err = runMuxcat(t, "o2", "query", sql, "--json")
-	var env struct{ Data json.RawMessage }
-	if err != nil || json.Unmarshal([]byte(out), &env) != nil {
+	var env struct {
+		Data json.RawMessage
+		Meta output.Meta
+	}
+	if err != nil || json.Unmarshal([]byte(out), &env) != nil || !env.Meta.Truncated {
 		t.Fatalf("json: %v\n%s", err, out)
 	}
 	var data bytes.Buffer
@@ -57,15 +60,93 @@ func TestTimestampExpressions(t *testing.T) {
 	const sql = `select max(_timestamp), min(_timestamp + 1) as n, count(*) as _timestamp,
 		cast(x as int) as "a,b", /* ignored, AS z */ log from app`
 	hits := []json.RawMessage{json.RawMessage(`{"max(app._timestamp)":1234567,"n":1.674213225158123e15,"_timestamp":2,"log":"ok"}`)}
-	cols, rows := hitsToTable(hits, projection(sql))
+	cols, rows, err := hitsToTable(hits, projection(sql))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if strings.Join(cols, "|") != "_timestamp|max(app._timestamp)|n|a,b|log" ||
 		rows[0][0] != int64(2) || rows[0][2] != int64(1674213225158123) ||
 		!strings.Contains(fmt.Sprint(rows[0][1]), ".234567 ") {
 		t.Fatalf("cols=%v rows=%v", cols, rows)
 	}
-	cols, rows = hitsToTable([]json.RawMessage{json.RawMessage(`{}`)}, projection("SELECT min(_timestamp) FROM app"))
+	cols, rows, err = hitsToTable([]json.RawMessage{json.RawMessage(`{}`)}, projection("SELECT min(_timestamp) FROM app"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if strings.Join(cols, "|") != "min(_timestamp)" || rows[0][0] != nil {
 		t.Fatalf("missing aggregate column: cols=%v rows=%v", cols, rows)
+	}
+}
+
+func TestSearchDataIntegrity(t *testing.T) {
+	setupEnv(t)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/default/app/_values":
+			_, _ = fmt.Fprint(w, `{"hits":[{"field":"code","values":[{"zo_sql_key":[9007199254740993],"zo_sql_num":18446744073709551615}]}]}`)
+		case "/api/default/app/_around":
+			_, _ = fmt.Fprint(w, `{"hits":[{"empty":""},{"late":1234567890.123456789}]}`)
+		default:
+			_, _ = fmt.Fprint(w, `{"hits":[{"a":1,"a":2},null]}`)
+		}
+	}))
+	defer s.Close()
+	(&o2Server{Server: s}).addConn(t, "local")
+	out, err := runMuxcat(t, "o2", "query", "values", "app", "--fields", "code", "--output", "tsv")
+	if err != nil || out != "field\tvalue\tcount\ncode\t[9007199254740993]\t18446744073709551615\n" {
+		t.Fatalf("values: %q, %v", out, err)
+	}
+	out, err = runMuxcat(t, "o2", "query", "around", "app", "--key", "42", "--output", "tsv")
+	if err != nil || out != "empty\tlate\n\tNULL\nNULL\t1234567890.123456789\n" {
+		t.Fatalf("around: %q, %v", out, err)
+	}
+	for _, args := range [][]string{{"o2", "query", "SELECT * FROM app"}, {"o2", "query", "around", "app", "--key", "42"}} {
+		env := runJSON(t, append(args, "--limit", "1")...)
+		if env["meta"].(map[string]any)["truncated"] == true || len(env["data"].(map[string]any)["hits"].([]any)) != 2 {
+			t.Fatalf("raw response was truncated or marked incomplete: %v", env)
+		}
+	}
+	if _, err := runMuxcat(t, "o2", "query", "SELECT * FROM app"); err == nil || output.ToError(err).Code != output.CodeQueryError {
+		t.Fatalf("duplicate columns were overwritten: %v", err)
+	}
+	if _, _, err := hitsToTable([]json.RawMessage{json.RawMessage("null")}, nil); err == nil {
+		t.Fatal("non-object hit disappeared")
+	}
+}
+
+func TestSearchStdinAndMicrosecondWindow(t *testing.T) {
+	setupEnv(t)
+	s := newO2Server(t)
+	s.addConn(t, "local")
+	const sql = "SELECT * FROM app"
+	if _, err := runMuxcatIn(t, sql, "o2", "query", "--sql-file", "-", "--timeout", "1500ms"); err != nil {
+		t.Fatal(err)
+	}
+	body := s.lastSearchBody()
+	if body["query"].(map[string]any)["sql"] != sql || body["timeout"] != float64(2) {
+		t.Fatalf("incorrect request: %v", body)
+	}
+	_, err := runMuxcat(t, "o2", "query", sql, "--start-time", "2026-01-01T00:00:00.0000001Z", "--end-time", "2026-01-01T00:00:00.0000009Z")
+	if err == nil || output.ToError(err).Code != output.CodeConfigInvalid {
+		t.Fatalf("accepted empty microsecond window: %v", err)
+	}
+}
+
+func TestIngestValidatesEveryObjectBeforeSending(t *testing.T) {
+	setupEnv(t)
+	s := newO2Server(t)
+	s.addConn(t, "local")
+	for _, tc := range []struct{ format, body string }{
+		{"json", "null"}, {"json", "[]"}, {"json", `[{},null]`}, {"json", `[1]`}, {"json", "[{\"msg\":\"\xff\"}]"},
+		{"multi", "\n{}\n[]"}, {"multi", "null"}, {"multi", "42"},
+	} {
+		_, err := runMuxcatIn(t, tc.body, "o2", "ingest", "logs", "app", "--format", tc.format)
+		if err == nil || output.ToError(err).Code != output.CodeConfigInvalid {
+			t.Fatalf("accepted %q: %v", tc.body, err)
+		}
+	}
+	if path, _ := s.lastIngest(); path != "" {
+		t.Fatal("sent invalid records")
 	}
 }
 

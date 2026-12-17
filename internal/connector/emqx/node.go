@@ -60,9 +60,9 @@ func newNodeLsCmd() *cobra.Command {
 					strOf(n, "node"),
 					strOf(n, "version"),
 					strOf(n, "edition"),
-					fmtUptime(intOf(n, "uptime")),
-					intOf(n, "connections"),
-					intOf(n, "live_connections"),
+					fmtUptime(n["uptime"]),
+					numericField(n["connections"]),
+					numericField(n["live_connections"]),
 				})
 			}
 			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))

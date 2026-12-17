@@ -5,18 +5,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
+	"github.com/ravenmk2/muxcat/internal/jsonutil"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
-
-// payloadDisplayLimit caps how much of a message payload is rendered in
-// text mode; JSONData keeps the raw (possibly base64) payload.
-const payloadDisplayLimit = 1024
 
 func newQueueCmd() *cobra.Command {
 	c := &cobra.Command{
@@ -61,6 +59,7 @@ func newQueueLsCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "ls",
 		Short: "List queues (GET /api/queues)",
+		Long:  "List queues. Missing statistics are blank. Memory is shown in whole MiB when exact, otherwise in bytes.",
 		Args:  cobra.NoArgs,
 		Example: `  muxcat rabbitmq queue ls
   muxcat rabbitmq queue ls --vhost /
@@ -88,8 +87,8 @@ func newQueueLsCmd() *cobra.Command {
 				q := obj(item)
 				rows = append(rows, []any{
 					str(q["name"]), str(q["vhost"]), queueType(q), str(q["state"]),
-					numOf(q["messages"]), numOf(q["messages_ready"]),
-					numOf(q["messages_unacknowledged"]), numOf(q["consumers"]),
+					q["messages"], q["messages_ready"],
+					q["messages_unacknowledged"], q["consumers"],
 					megaBytes(q["memory"]),
 				})
 			}
@@ -279,8 +278,11 @@ semantics, non-destructive) and is allowed on readonly connections.
 The destructive ackmodes ack_requeue_false (consume) and
 reject_requeue_false (discard) remove the messages from the queue and
 are refused on readonly connections. Payloads arriving with
-payload_encoding=base64 are decoded for display; text output truncates
-each payload at 1KiB (--json keeps the raw payload).`,
+payload_encoding=base64 are decoded for display. Text previews show
+up to 1 KiB. Use --json for full messages or --file to create new
+payload files. Destructive modes check all possible filenames up to
+--limit before fetching. The server applies the ackmode before file output.
+Use the default requeue mode to keep messages if an export fails.`,
 		Args: cli.ExactArgs(1, "<name>", "name"),
 		Example: `  muxcat rabbitmq queue get my-queue
   muxcat rabbitmq queue get my-queue --limit 5
@@ -297,6 +299,7 @@ each payload at 1KiB (--json keeps the raw payload).`,
 					fmt.Sprintf("invalid --limit: %d", limit), "valid range: 1-50")
 			}
 			ackmode := cli.FlagString(cmd, "ackmode")
+			file := cli.FlagString(cmd, "file")
 			switch ackmode {
 			case "ack_requeue_true", "reject_requeue_true":
 				// Peek semantics: messages are requeued, readonly-safe.
@@ -304,6 +307,11 @@ each payload at 1KiB (--json keeps the raw payload).`,
 				// Destructive: messages leave the queue.
 				if err := requireWritable(conn, "queue get with --ackmode "+ackmode); err != nil {
 					return err
+				}
+				if file != "" {
+					if err := checkPayloadDestinations(file, limit); err != nil {
+						return err
+					}
 				}
 			default:
 				return output.NewError(output.CodeConfigInvalid,
@@ -314,7 +322,6 @@ each payload at 1KiB (--json keeps the raw payload).`,
 				"count":    limit,
 				"ackmode":  ackmode,
 				"encoding": "auto",
-				"truncate": 50000,
 			})
 			if err != nil {
 				return err
@@ -328,31 +335,33 @@ each payload at 1KiB (--json keeps the raw payload).`,
 			if err != nil {
 				return err
 			}
+			if file != "" {
+				files, err := writePayloadFiles(file, arr)
+				if err != nil {
+					return err
+				}
+				return cli.RenderResult(cmd, &output.Result{
+					Value:   map[string]any{"files": files, "count": len(files)},
+					Message: fmt.Sprintf("wrote %d payload(s) to %s", len(files), strings.Join(files, ", ")),
+				}, meta(name, start, false))
+			}
 			rows := make([][]any, 0, len(arr))
 			for _, item := range arr {
 				m := obj(item)
+				payload, err := messagePayload(m)
+				if err != nil {
+					return err
+				}
 				rows = append(rows, []any{
 					str(m["exchange"]), str(m["routing_key"]),
-					boolOf(m["redelivered"]), numOf(m["message_count"]),
-					displayPayload(m),
+					m["redelivered"], m["message_count"],
+					output.PayloadPreview(payload),
 				})
 			}
 			res := &output.Result{
 				Columns:  []string{"exchange", "routing_key", "redelivered", "message_count", "payload"},
 				Rows:     rows,
 				JSONData: arr,
-			}
-			if file := cli.FlagString(cmd, "file"); file != "" {
-				files, err := writePayloadFiles(file, arr)
-				if err != nil {
-					return err
-				}
-				// With --file, the files summary is the payload of record:
-				// --json reports it instead of the raw message array.
-				summary := map[string]any{"files": files, "count": len(files)}
-				res.Value = summary
-				res.JSONData = summary
-				res.Message = fmt.Sprintf("wrote %d payload(s) to %s", len(files), strings.Join(files, ", "))
 			}
 			return cli.RenderResult(cmd, res, meta(name, start, false))
 		},
@@ -361,8 +370,30 @@ each payload at 1KiB (--json keeps the raw payload).`,
 	c.Flags().Int("limit", 1, "number of messages to fetch (1-50)")
 	c.Flags().String("ackmode", "ack_requeue_true",
 		"ack_requeue_true/reject_requeue_true requeue (peek); ack_requeue_false/reject_requeue_false are destructive")
-	c.Flags().String("file", "", "write message payloads to disk: <path> for one message, <path>.0, .1... for several (0600)")
+	c.Flags().String("file", "", "create new payload files: <path> for one message, <path>.0, .1... for several (0600)")
 	return c
+}
+
+// The broker may return just one message even for a batch. Check both
+// naming schemes before a destructive request. WriteNewFile still guards
+// against a collision between this check and the actual export.
+func checkPayloadDestinations(path string, limit int) error {
+	dir, err := os.Stat(filepath.Dir(path))
+	if err != nil || !dir.IsDir() {
+		return output.NewError(output.CodeGeneral, "payload directory is unavailable", "choose an existing directory")
+	}
+	targets := []string{path}
+	if limit > 1 {
+		for i := range limit {
+			targets = append(targets, fmt.Sprintf("%s.%d", path, i))
+		}
+	}
+	for _, target := range targets {
+		if _, err := os.Lstat(target); !os.IsNotExist(err) {
+			return output.NewError(output.CodeGeneral, "payload destination exists or cannot be checked: "+target, "choose a new file path")
+		}
+	}
+	return nil
 }
 
 // writePayloadFiles writes fetched message payloads to disk: a single
@@ -379,24 +410,15 @@ func writePayloadFiles(path string, arr []any) ([]string, error) {
 		return nil, err
 	}
 	for i, item := range arr {
-		m := obj(item)
-		payload := str(m["payload"])
-		var raw []byte
-		if str(m["payload_encoding"]) == "base64" {
-			decoded, err := base64.StdEncoding.DecodeString(payload)
-			if err != nil {
-				return fail(output.NewError(output.CodeQueryError,
-					fmt.Sprintf("message %d has invalid base64 payload: %v", i, err), ""))
-			}
-			raw = decoded
-		} else {
-			raw = []byte(payload)
+		raw, err := messagePayload(obj(item))
+		if err != nil {
+			return fail(err)
 		}
 		target := path
 		if len(arr) > 1 {
 			target = fmt.Sprintf("%s.%d", path, i)
 		}
-		if err := os.WriteFile(target, raw, 0o600); err != nil {
+		if err := output.WriteNewFile(target, raw); err != nil {
 			return fail(output.NewError(output.CodeGeneral,
 				"cannot write "+target+": "+err.Error(), ""))
 		}
@@ -405,18 +427,29 @@ func writePayloadFiles(path string, arr []any) ([]string, error) {
 	return files, nil
 }
 
-// displayPayload decodes a base64 payload and truncates the display text
-// at 1KiB with a marker. The raw payload (with its encoding) stays in
-// JSONData.
-func displayPayload(m map[string]any) string {
-	payload := str(m["payload"])
-	if str(m["payload_encoding"]) == "base64" {
-		if raw, err := base64.StdEncoding.DecodeString(payload); err == nil {
-			payload = string(raw)
+// RabbitMQ reports the original size even when its response is truncated.
+func messagePayload(m map[string]any) ([]byte, error) {
+	payload, ok := m["payload"].(string)
+	if !ok {
+		return nil, output.NewError(output.CodeQueryError, "message is missing its payload", "")
+	}
+	var raw []byte
+	switch m["payload_encoding"] {
+	case "base64":
+		decoded, err := base64.StdEncoding.DecodeString(payload)
+		if err != nil {
+			return nil, output.NewError(output.CodeQueryError, "invalid base64 message payload", "")
+		}
+		raw = decoded
+	case nil, "string":
+		raw = []byte(payload)
+	default:
+		return nil, output.NewError(output.CodeQueryError, "unknown message payload encoding", "")
+	}
+	if v, present := m["payload_bytes"]; present {
+		if size, ok := jsonutil.Int64(v); !ok || size != int64(len(raw)) {
+			return nil, output.NewError(output.CodeQueryError, "message length does not match payload_bytes", "")
 		}
 	}
-	if len(payload) > payloadDisplayLimit {
-		return fmt.Sprintf("%s... (truncated, %d bytes total)", payload[:payloadDisplayLimit], len(payload))
-	}
-	return payload
+	return raw, nil
 }

@@ -48,7 +48,7 @@ MongoDB connector（MongoDB 6 / 7 / 8，优先覆盖 8），基于官方驱动 `
 | `mongodb dbs` | 列出数据库（name / sizeOnDisk / empty），`--json` 输出原始文档 |
 | `mongodb collections [--db 库]` | 列出当前库的集合（name / type） |
 | `mongodb insert <collection> [doc] [--db 库] [--file 路径] [--jsonl]` | 插入文档：单文档 → InsertOne；Extended JSON 数组 → InsertMany；`--jsonl` 按行批量（mongoimport 惯例）。集合不存在时隐式创建 |
-| `mongodb update <collection> <filter> <update> [--db 库] [--many] [--upsert]` | 更新文档：默认 UpdateOne，`--many` 换 UpdateMany（mongosh 语义），`--upsert` 无匹配时插入。update 为操作符文档（`{"$set":...}`）或替换文档，空文档报 `CONFIG_INVALID` |
+| `mongodb update <collection> <filter> <update> [--db 库] [--many] [--upsert]` | 更新文档：默认 UpdateOne，`--many` 换 UpdateMany（mongosh 语义），`--upsert` 无匹配时插入。update 需要操作符文档（`{"$set":...}`），空文档和替换文档报 `CONFIG_INVALID` |
 | `mongodb delete <collection> [filter] [--db 库] [--many] [--file 路径] [--yes]` | 删除文档：默认 DeleteOne，`--many` 换 DeleteMany。空 filter + `--many`（清空集合）需要确认 |
 | `mongodb drop <collection> [--db 库] [--yes]` | 删除集合（不可逆，一律确认）；集合不存在报 `QUERY_ERROR` |
 | `mongodb indexes ls <collection> [--db 库]` | 列出索引（name / keys / unique / sparse / ttl），keys 为紧凑 Extended JSON；`--json` 输出原始索引 spec |
@@ -100,11 +100,13 @@ readonly 连接的拦截点在**拨号前**（`resolveTarget` 之后）：`inser
 
 输入一律按 **Extended JSON** 解析（`bson.UnmarshalExtJSON`，relaxed 模式）：`{"_id":{"$oid":"..."}}`、`{"ts":{"$date":"..."}}` 等 BSON 类型写法均可。filter/projection 解析为保序文档（`bson.D`），pipeline 解析为 `bson.A` 且每个 stage 必须是文档；解析失败报 `CONFIG_INVALID`。
 
+读取与写入命令均要求输入完整的单个 UTF-8 JSON 值（JSONL 每个非空行一个文档）。超过有符号 64 位范围的整数字面量会报 `CONFIG_INVALID`，可用 `{"$numberDecimal":"9223372036854775808"}` 或字符串传入。小数及科学计数法默认按 double 处理，精确十进制值请使用 `$numberDecimal`。索引 `--ttl` 的秒数范围为 0 到 2147483647，越界时拒绝创建。
+
 目标库由 `resolveDB` 决定：`--db` > 连接的 `database` 字段 > 报 `MISSING_ARGUMENT`（hint 提示传 `--db` 或给连接设置默认库）。
 
 ### 文档渲染
 
-- 文本模式优先保留显式投影的顶层字段（含聚合末尾的 `$project`）。字段缺失时显示 `null`；点路径使用所属顶层文档列。所有文档都含 `_id` 或显式选择 `_id` 时，它位于首列。其余顶层字段按首次出现顺序补至 15 列。BSON DateTime 按 UTC 展示并保留毫秒，嵌套对象和数组使用紧凑 Extended JSON。
+- 文本模式优先保留显式投影的顶层字段（含聚合末尾的 `$project`）。显式字段缺失时显示 `null`，点路径使用所属顶层文档列。任一文档含 `_id` 或显式选择 `_id` 时，它位于首列。其余顶层字段按首次出现顺序全部保留，缺失时留空。BSON DateTime 按 UTC 展示并保留毫秒，嵌套对象和数组使用紧凑 Extended JSON。
 - `--json`：每篇文档经 relaxed Extended JSON 往返转换为标准 JSON（ObjectID 为 `{"$oid":"..."}` 等 Extended JSON 形态），envelope `data` 为文档数组，`meta.truncated` 标记截断。
 - `--limit`（默认 1000，0 = 不限）：query 服务端 `SetLimit(n+1)` 探测截断；aggregate 游标侧多读一篇判断。截断时渲染前 n 篇并置 `meta.truncated: true`。
 

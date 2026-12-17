@@ -1,6 +1,7 @@
 package amqp
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -26,8 +27,10 @@ readonly connections); --ack (consume) and --reject
 (discard/dead-letter) are destructive and refused on readonly
 connections. Text output truncates each payload at 1KiB; --json
 keeps full payloads (base64 for non-UTF-8 bodies); --file writes
-payloads to a directory (0600). A streaming --follow mode is not
-implemented.`,
+payloads to new files (0600). Destructive settlement follows file
+writes or text output. JSON is encoded before settlement and sent
+afterwards. A broken JSON output pipe can lose acknowledged messages.
+AMQP 1.0 supports Data sections and string or binary Value bodies.`,
 		Args: cli.ExactArgs(1, "<queue>", "queue"),
 		Example: `  muxcat amqp consume my-queue
   muxcat amqp consume my-queue --count 10 --timeout 10s
@@ -83,17 +86,6 @@ implemented.`,
 					fmt.Sprintf("no message received from %s within %s", args[0], wait),
 					"check that the queue holds messages (amqp queue show "+args[0]+")")
 			}
-			// Settle on a fresh context: the collection window above has
-			// typically expired (it is what stopped the loop), but
-			// settlement must still go through.
-			settleCtx, settleCancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer settleCancel()
-			for _, dc := range collected {
-				if err := settle(settleCtx, dc, mode); err != nil {
-					return err
-				}
-			}
-
 			msgs := make([]*Delivery, 0, len(collected))
 			for _, dc := range collected {
 				msgs = append(msgs, dc.Delivery())
@@ -101,7 +93,7 @@ implemented.`,
 			rows := make([][]any, 0, len(msgs))
 			jsonRows := make([]any, 0, len(msgs))
 			for _, m := range msgs {
-				rows = append(rows, []any{m.Exchange, m.RoutingKey, m.Redelivered, displayPayload(m.Payload)})
+				rows = append(rows, []any{m.Exchange, m.RoutingKey, m.Redelivered, output.PayloadPreview(m.Payload)})
 				jsonRows = append(jsonRows, messageData(m))
 			}
 			res := &output.Result{
@@ -121,7 +113,7 @@ implemented.`,
 				res.Columns = nil
 				res.Message = fmt.Sprintf("wrote %d payload(s) to %s", len(files), strings.Join(files, ", "))
 			}
-			return cli.RenderResult(cmd, res, meta(env.name, start, false))
+			return renderDeliveries(cmd, res, meta(env.name, start, false), collected, mode)
 		},
 	}
 	addVhostFlag(c)
@@ -132,6 +124,45 @@ implemented.`,
 	c.Flags().Bool("requeue", false, "settle: return the messages to the queue (default, non-destructive)")
 	c.Flags().String("file", "", "write payloads to this directory: <queue>-0.bin, <queue>-1.bin... (0600)")
 	return c
+}
+
+// renderDeliveries keeps the delivery handles live until a failed export
+// can no longer discard an unwritten message.
+func renderDeliveries(cmd *cobra.Command, res *output.Result, meta output.Meta, deliveries []DeliveryContext, mode string) error {
+	jsonMode := cli.JSONMode(cmd)
+	destructive := mode == "ack" || mode == "reject"
+	var encoded bytes.Buffer
+	if destructive && jsonMode {
+		if err := output.WriteEnvelope(&encoded, output.Success(res.Payload(), meta)); err != nil {
+			return output.NewError(output.CodeQueryError, "cannot encode message as JSON", "use --file to save the payload")
+		}
+	} else if destructive {
+		if err := cli.RenderResult(cmd, res, meta); err != nil {
+			return err
+		}
+	}
+	// Collection can consume the entire command timeout.
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	for i, dc := range deliveries {
+		if err := settle(ctx, dc, mode); err != nil {
+			e := output.ToError(err)
+			e.Meta = meta
+			e.Hint = fmt.Sprintf("%d of %d settlements completed before the failure", i, len(deliveries))
+			if jsonMode {
+				return e.WithData(res.Payload())
+			}
+			return e
+		}
+	}
+	if !destructive {
+		return cli.RenderResult(cmd, res, meta)
+	}
+	if jsonMode {
+		_, err := encoded.WriteTo(cmd.OutOrStdout())
+		return err
+	}
+	return nil
 }
 
 // consumeMode resolves the mutually exclusive settlement flags; the

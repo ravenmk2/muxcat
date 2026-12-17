@@ -51,11 +51,16 @@ func newConsumerLsCmd() *cobra.Command {
 			rows := make([][]any, 0, len(arr))
 			for _, item := range arr {
 				cn := obj(item)
+				queue := obj(cn["queue"])
+				vhost := str(queue["vhost"])
+				if vhost == "" {
+					vhost = str(cn["vhost"])
+				}
 				rows = append(rows, []any{
-					str(obj(cn["queue"])["name"]), str(cn["vhost"]),
+					str(queue["name"]), vhost,
 					str(obj(cn["channel_details"])["name"]),
-					str(cn["consumer_tag"]), boolOf(cn["ack_required"]),
-					numOf(cn["prefetch_count"]), boolOf(cn["active"]),
+					str(cn["consumer_tag"]), cn["ack_required"],
+					cn["prefetch_count"], cn["active"],
 				})
 			}
 			rows, truncated := output.ApplyLimit(rows, cli.FlagLimit(cmd))

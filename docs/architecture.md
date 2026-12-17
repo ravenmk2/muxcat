@@ -59,8 +59,11 @@ muxcat 是一个面向基础设施后端的统一命令行客户端：以内置 
   `{ok, data, meta:{connector, connection, elapsed_ms, truncated}, error:{code, message, hint?}}`。
   成功时省略 `error`，没有数据时省略 `data`，部分失败时两者可同时出现；`hint` 可选；query 类命令的 data 为 `columns`（带 type）+ `rows` 二维数组 + `row_count` + `rows_affected`（查询路径为 `0`，DML 路径为影响行数）。
 - 输出模式：`--output auto|table|plain|tsv|json`，`--json` 为快捷方式且优先于一切；解析优先级 flag > `props.defaults.output` > auto；auto 时 TTY→table、非 TTY→plain。
+- 表格结果使用 `--output tsv` 导出时，表头和数据采用相同的制表分隔格式。包含制表符、换行或双引号的字段用双引号包围，字段内的双引号写成两个双引号，与 SQL 的 `--stream tsv` 一致。
+- Elasticsearch、OpenObserve、RabbitMQ 和 Jenkins 的 `request --json` 将 JSON 响应体嵌入 `data.body`，保留数值精度和字段顺序。非 UTF-8 响应体使用 Base64，并附带 `data.body_encoding = "base64"`。响应头中的 cookie、授权头和 API key 会脱敏。
 - 裸值渲染：`Result.Value` 为单键 map 且标记 `Bare` 时，文本模式（plain/tsv/table）只输出值本身、不带 `key:` 标签（如 `redis get` 直接输出值），nil 值输出空行；JSON envelope 不受影响。
 - SQLite 的两种驱动均用 `[]byte` 表示 BLOB，使用 `CellStyle.AllBytesBinary` 让扫描和渲染都按值识别二进制。MySQL 和 Postgres 仍按列类型判断。
+- SQL 查询的 JSON 与 JSONL 用 `0x` 前缀的大写十六进制保留非 UTF-8 文本的原始字节。非有限浮点数以字符串 `"NaN"`、`"+Inf"`、`"-Inf"` 表示，有限浮点数仍输出 JSON 数值。日期时间字符串支持负年份和五位以上年份。
 - 单元格格式化：文本模式（table/plain/tsv）经 `Result.CellStyle` 格式化单元格——这是 connector 的可选声明（opt-in）；未声明（nil）时为 legacy 默认：nil → 空串、`[]byte` → string、其余 `fmt.Sprint`、无类别着色。声明后按配置渲染：`NullText`（如 `NULL`）、`BinaryHex`（二进制类型列的 `[]byte` → `0x` 大写 hex，类型取自 `Result.ColumnTypes` 的 `DatabaseTypeName()`）、`DateLayout`/`TimeLayout`（`time.Time` 布局）、`Palette`（按类别着色）。table 模式总宽超过终端宽度时从最宽列压缩单元格（`…` 尾缀，列下限保护），plain/tsv/json 不截断。
 - 降级：stdin/stdout 任一为管道视为非 TTY，auto 降级 plain 且**全局禁止交互**（缺必填参数直接报 `MISSING_ARGUMENT`，绝不等待输入）。
 - 颜色：`props.defaults.color`（auto|always|never）+ `--no-color` + `NO_COLOR` 环境变量共同决定；非 TTY 强制无色。真彩色靠 lipgloss/termenv 自动检测，不加独立配置。颜色开启时，文本模式下 `Result.Syntax` 指定的 chroma lexer 会对输出做语法高亮（如 redis get 的 JSON 值）。

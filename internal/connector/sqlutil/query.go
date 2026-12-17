@@ -4,11 +4,13 @@ package sqlutil
 
 import (
 	"database/sql"
-	"encoding/csv"
 	"encoding/json"
 	"io"
+	"math"
 	"os"
 	"strconv"
+	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -87,6 +89,12 @@ func CheckStream(cmd *cobra.Command, returnsRows bool) error {
 // ReadRows owns the scan destinations. Each row keeps its own values,
 // while the slice of pointers is reused. JSON needs hex for binary values.
 func ReadRows(cmd *cobra.Command, rs *sql.Rows, style *output.CellStyle) (*output.Result, bool, error) {
+	return ReadRowsWithDecoder(cmd, rs, style, nil)
+}
+
+// ReadRowsWithDecoder allows a connector to interpret non-binary text
+// returned by a driver before either buffered or streaming output.
+func ReadRowsWithDecoder(cmd *cobra.Command, rs *sql.Rows, style *output.CellStyle, decode func(dbType, text string) any) (*output.Result, bool, error) {
 	limit := cli.FlagLimit(cmd)
 	stream := cli.FlagString(cmd, "stream")
 	jsonMode := cli.JSONMode(cmd) || stream == "jsonl"
@@ -102,14 +110,13 @@ func ReadRows(cmd *cobra.Command, rs *sql.Rows, style *output.CellStyle) (*outpu
 		binary[i] = style.BytesAreBinary(result.ColumnTypes[i])
 	}
 	var encoder *json.Encoder
-	var writer *csv.Writer
+	var writer *output.TSVWriter
 	var cells []string
 	if stream == "jsonl" {
 		encoder = json.NewEncoder(cmd.OutOrStdout())
 	}
 	if stream == "tsv" {
-		writer = csv.NewWriter(cmd.OutOrStdout())
-		writer.Comma = '\t'
+		writer = output.NewTSVWriter(cmd.OutOrStdout())
 		if err := writer.Write(result.Columns); err != nil {
 			return nil, false, err
 		}
@@ -130,11 +137,28 @@ func ReadRows(cmd *cobra.Command, rs *sql.Rows, style *output.CellStyle) (*outpu
 			return nil, false, err
 		}
 		for i, v := range values {
-			if b, ok := v.([]byte); ok {
-				if !binary[i] {
-					values[i] = string(b)
-				} else if jsonMode {
+			switch b := v.(type) {
+			case []byte:
+				if jsonMode && (binary[i] || !utf8.Valid(b)) {
 					values[i] = output.BinaryHex(b)
+				} else if !binary[i] && decode != nil {
+					values[i] = decode(result.ColumnTypes[i], string(b))
+				} else if !binary[i] {
+					values[i] = string(b)
+				}
+			case string:
+				if jsonMode && !utf8.ValidString(b) {
+					values[i] = output.BinaryHex([]byte(b))
+				}
+			case float64:
+				// JSON has no numeric representation for infinity or NaN.
+				if jsonMode && (math.IsInf(b, 0) || math.IsNaN(b)) {
+					values[i] = strconv.FormatFloat(b, 'g', -1, 64)
+				}
+			case time.Time:
+				if jsonMode {
+					// Match time.Time's JSON format and allow SQL's extended years.
+					values[i] = b.Format(time.RFC3339Nano)
 				}
 			}
 		}
@@ -150,8 +174,7 @@ func ReadRows(cmd *cobra.Command, rs *sql.Rows, style *output.CellStyle) (*outpu
 			if err := writer.Write(cells); err != nil {
 				return nil, false, err
 			}
-			writer.Flush()
-			if err := writer.Error(); err != nil {
+			if err := writer.Flush(); err != nil {
 				return nil, false, err
 			}
 		default:
@@ -162,8 +185,7 @@ func ReadRows(cmd *cobra.Command, rs *sql.Rows, style *output.CellStyle) (*outpu
 		return nil, false, err
 	}
 	if writer != nil {
-		writer.Flush()
-		if err := writer.Error(); err != nil {
+		if err := writer.Flush(); err != nil {
 			return nil, false, err
 		}
 	}

@@ -81,6 +81,7 @@ func newClusterNodesCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "nodes",
 		Short: "List cluster nodes (role, master, version, resource usage)",
+		Long:  "List nodes and resource usage. JSON preserves exact numeric values and missing metrics as null.",
 		Args:  cobra.NoArgs,
 		Example: `  muxcat es cluster nodes
   muxcat es cluster nodes --json`,
@@ -98,10 +99,9 @@ func newClusterNodesCmd() *cobra.Command {
 			out := make([][]any, 0, len(rows))
 			for _, r := range rows {
 				out = append(out, []any{
-					catStr(r, "name"), catStr(r, "ip"), catStr(r, "node.role"),
-					catStr(r, "master"), catStr(r, "version"),
-					catNum(r, "heap.percent"), catNum(r, "ram.percent"),
-					catNum(r, "cpu"), catNum(r, "load_1m"),
+					r["name"], r["ip"], r["node.role"], r["master"], r["version"],
+					catNum(r["heap.percent"]), catNum(r["ram.percent"]),
+					catNum(r["cpu"]), catNum(r["load_1m"]),
 				})
 			}
 			return cli.RenderResult(cmd, &output.Result{

@@ -160,7 +160,7 @@ func TestSearchTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sr.total != 1500 || sr.relation != "gte" || sr.took != 5 {
+	if sr.total != 1500 || sr.relation != "gte" || sr.partial {
 		t.Fatalf("parsed totals wrong: %+v", sr)
 	}
 	cols, rows := searchTable(sr.hits)
@@ -188,15 +188,93 @@ func TestParseHitsTotalDualShape(t *testing.T) {
 	}
 }
 
-// The source-column union is capped at maxSourceColumns.
-func TestSearchTableColumnCap(t *testing.T) {
+func TestSearchTableWideSource(t *testing.T) {
 	src := map[string]any{}
-	for i := 0; i < maxSourceColumns+5; i++ {
+	for i := 0; i < 20; i++ {
 		src[string(rune('a'+i))] = i
 	}
-	cols, _ := searchTable([]searchHit{{id: "1", source: src}})
-	if len(cols) != 2+maxSourceColumns {
-		t.Fatalf("columns not capped: %d", len(cols))
+	cols, rows := searchTable([]searchHit{{id: "1", source: src}})
+	if len(cols) != 2+len(src) || cols[21] != "t" || rows[0][21] != "19" {
+		t.Fatalf("lost wide source column: %v %v", cols, rows)
+	}
+}
+
+func TestSearchProjectionAndPartialResults(t *testing.T) {
+	setupEnv(t)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/logs/_search":
+			writeJSON(w, `{"_shards":{"failed":1},"hits":{"total":2,"hits":[`+
+				`{"_index":"logs-a","_id":"1","_source":{"items":[{"a":1},{},{"a":null},{"a":2}]}},`+
+				`{"_index":"logs-b","_id":"1","_source":{"items":[]}}]}}`)
+		case "/empty/_search":
+			writeJSON(w, `{}`)
+		case "/lower-bound/_search":
+			writeJSON(w, `{"hits":{"total":{"value":1,"relation":"gte"},"hits":[{"_id":"1"}]}}`)
+		case "/timeout/_search":
+			writeJSON(w, `{"timed_out":true,"hits":{"total":0,"hits":[]}}`)
+		case "/terminated/_search":
+			writeJSON(w, `{"terminated_early":true,"hits":{"total":0,"hits":[]}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer s.Close()
+	if _, err := runMuxcat(t, "es", "conn", "add", "demo", "--skip-test", "--url", s.URL); err != nil {
+		t.Fatal(err)
+	}
+	f := filepath.Join(t.TempDir(), "query.json")
+	if err := os.WriteFile(f, []byte(`{"_source":"items.a","docvalue_fields":[{"field":"count"}],"stored_fields":["tag"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, err := runMuxcatSE(t, "es", "search", "logs", "--file", f, "--output", "tsv")
+	if err != nil || !strings.Contains(stderr, "partial search results") ||
+		!strings.HasPrefix(out, "_id\t_score\t_index\titems.a\tcount\ttag\titems\n") ||
+		!strings.Contains(out, "1\t\tlogs-a\t[1,null,null,2]\tNULL\tNULL\t") ||
+		!strings.Contains(out, "1\t\tlogs-b\t[]\tNULL\tNULL\t") {
+		t.Fatalf("search: err=%v stdout=%q stderr=%q", err, out, stderr)
+	}
+	for _, index := range []string{"logs", "lower-bound", "timeout", "terminated"} {
+		env := runJSON(t, "es", "search", index)
+		if env["meta"].(map[string]any)["truncated"] != true {
+			t.Fatalf("%s: partial response not reported", index)
+		}
+	}
+	if _, err := runMuxcat(t, "es", "search", "empty"); err == nil || output.ToError(err).Code != output.CodeQueryError {
+		t.Fatalf("missing hit array: %v", err)
+	}
+}
+
+func TestCATNumbersAndIndexAliases(t *testing.T) {
+	setupEnv(t)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/_cat/indices":
+			writeJSON(w, `[{"index":"a","docs.count":"18446744073709551615","pri":2,"rep":0},{"index":"b","docs.count":null,"pri":"-"}]`)
+		case "/_cat/nodes":
+			writeJSON(w, `[{"name":"a","heap.percent":23,"load_1m":"0.1234567890123456789","cpu":"NaN"}]`)
+		case "/logs":
+			writeJSON(w, `{"logs-b":{"settings":{"index":{"number_of_shards":"5"}}},"logs-a":{"settings":{"index":{"number_of_shards":1}}}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer s.Close()
+	if _, err := runMuxcat(t, "es", "conn", "add", "demo", "--skip-test", "--url", s.URL); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ command, subcommand, want string }{
+		{"index", "ls", `[["a",null,null,18446744073709551615,null,2,0],["b",null,null,null,null,"-",null]]`},
+		{"cluster", "nodes", `[["a",null,null,null,null,23,null,"NaN",0.1234567890123456789]]`},
+	} {
+		out, err := runMuxcat(t, "es", tc.command, tc.subcommand, "--json")
+		if err != nil || !strings.Contains(strings.Join(strings.Fields(out), ""), tc.want) {
+			t.Fatalf("%s %s returned %q, %v", tc.command, tc.subcommand, out, err)
+		}
+	}
+	out, err := runMuxcat(t, "es", "index", "show", "logs", "--output", "tsv")
+	if err != nil || !strings.Contains(out, "logs-a\t1\t") || !strings.Contains(out, "logs-b\t5\t") {
+		t.Fatalf("index summaries: %q, %v", out, err)
 	}
 }
 

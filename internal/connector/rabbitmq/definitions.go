@@ -56,7 +56,7 @@ func newDefinitionsExportCmd() *cobra.Command {
 				return err
 			}
 			if file := cli.FlagString(cmd, "file"); file != "" {
-				if err := os.WriteFile(file, resp.body, 0o600); err != nil {
+				if err := output.WriteNewFile(file, resp.body); err != nil {
 					return output.NewError(output.CodeGeneral,
 						"cannot write "+file+": "+err.Error(), "")
 				}
@@ -76,7 +76,7 @@ func newDefinitionsExportCmd() *cobra.Command {
 		},
 	}
 	c.Flags().String("vhost", "", "export only this vhost's definitions (default: the whole broker)")
-	c.Flags().String("file", "", "write the definitions to a file (0600) instead of stdout")
+	c.Flags().String("file", "", "write the definitions to a new file (0600) instead of stdout")
 	return c
 }
 

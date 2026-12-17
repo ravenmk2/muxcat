@@ -48,7 +48,7 @@ func (a apiV3) configGet(ctx context.Context, dataID, group, namespace string) (
 		}
 	}
 	return "", "", output.NewError(output.CodeQueryError,
-		"unexpected config get response: "+truncate(string(r.body), 512), "")
+		"unexpected config get response", "")
 }
 
 // configNotFound is the shared missing-config error: QUERY_ERROR with the
@@ -92,7 +92,7 @@ func (a apiV3) configDelete(ctx context.Context, dataID, group, namespace string
 	return writeOK(r.body)
 }
 
-func (a apiV3) configList(ctx context.Context, dataID, group, namespace string, pageNo, pageSize int) (*configPage, error) {
+func (a apiV3) configList(ctx context.Context, dataID, group, namespace string, pageNo, pageSize int) (*listPage, error) {
 	r, err := a.c.send(ctx, http.MethodGet, "/nacos/v3/admin/cs/config/list", url.Values{
 		"search":      {"blur"},
 		"dataId":      {blurPattern(dataID)},
@@ -111,26 +111,21 @@ func (a apiV3) configList(ctx context.Context, dataID, group, namespace string, 
 	m, ok := v.(map[string]any)
 	if !ok {
 		return nil, output.NewError(output.CodeQueryError,
-			"unexpected config list response: "+truncate(string(r.body), 512), "")
+			"unexpected config list response", "")
 	}
-	page := &configPage{Total: intOf(m, "totalCount", "total")}
-	for _, it := range itemsOf(m) {
-		page.Items = append(page.Items, configItem{
-			DataID:    strOf(it, "dataId"),
-			Group:     strOf(it, "groupName", "group"),
-			Namespace: strOf(it, "namespaceId", "namespace", "tenant"),
-			Type:      strOf(it, "type"),
-		})
-	}
-	return page, nil
+	return parseConfigPage(m, "", group)
 }
 
-func (a apiV3) serviceList(ctx context.Context, namespace string, pageNo, pageSize int) (*servicePage, error) {
-	r, err := a.c.send(ctx, http.MethodGet, "/nacos/v3/admin/ns/service/list", url.Values{
+func (a apiV3) serviceList(ctx context.Context, namespace, group string, pageNo, pageSize int) (*listPage, error) {
+	params := url.Values{
 		"pageNo":      {strconv.Itoa(pageNo)},
 		"pageSize":    {strconv.Itoa(pageSize)},
 		"namespaceId": {namespace},
-	}, nil, nil)
+	}
+	if group != "" {
+		params.Set("groupName", group)
+	}
+	r, err := a.c.send(ctx, http.MethodGet, "/nacos/v3/admin/ns/service/list", params, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -141,32 +136,9 @@ func (a apiV3) serviceList(ctx context.Context, namespace string, pageNo, pageSi
 	m, ok := v.(map[string]any)
 	if !ok {
 		return nil, output.NewError(output.CodeQueryError,
-			"unexpected service list response: "+truncate(string(r.body), 512), "")
+			"unexpected service list response", "")
 	}
-	page := &servicePage{Total: intOf(m, "count", "totalCount", "total")}
-	for _, it := range append(append(anySlice(m["serviceList"]), anySlice(m["doms"])...), itemsOfAny(m)...) {
-		switch s := it.(type) {
-		case string:
-			page.Services = append(page.Services, serviceItem{Name: s})
-		case map[string]any:
-			page.Services = append(page.Services, serviceItem{
-				Name:  strOf(s, "name", "serviceName"),
-				Group: strOf(s, "groupName", "group"),
-			})
-		}
-	}
-	return page, nil
-}
-
-// itemsOfAny returns the page-items array of a listing response as a raw
-// slice (entries may be strings or objects).
-func itemsOfAny(m map[string]any) []any {
-	for _, key := range []string{"pageItems", "items", "list"} {
-		if s := anySlice(m[key]); s != nil {
-			return s
-		}
-	}
-	return nil
+	return parseServicePage(m, group)
 }
 
 func (a apiV3) serviceDetail(ctx context.Context, service, group, namespace string) (any, error) {
@@ -197,14 +169,14 @@ func (a apiV3) instanceList(ctx context.Context, service, group, namespace strin
 	}
 	// The 3.x instance list data is a bare hosts array.
 	if hosts, ok := v.([]any); ok {
-		return parseHosts(hosts), nil
+		return parseHosts(hosts)
 	}
 	m, ok := v.(map[string]any)
 	if !ok {
 		return nil, output.NewError(output.CodeQueryError,
-			"unexpected instance list response: "+truncate(string(r.body), 512), "")
+			"unexpected instance list response", "")
 	}
-	return parseHosts(m["hosts"]), nil
+	return parseHosts(m["hosts"])
 }
 
 func (a apiV3) namespaceList(ctx context.Context) ([]namespaceInfo, error) {
@@ -216,20 +188,7 @@ func (a apiV3) namespaceList(ctx context.Context) ([]namespaceInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []namespaceInfo
-	for _, it := range anySlice(v) {
-		m, ok := it.(map[string]any)
-		if !ok {
-			continue
-		}
-		out = append(out, namespaceInfo{
-			Namespace:   ns2Display(strOf(m, "namespace")),
-			ShowName:    strOf(m, "namespaceShowName", "showName"),
-			Quota:       intOf(m, "quota"),
-			ConfigCount: intOf(m, "configCount"),
-		})
-	}
-	return out, nil
+	return parseNamespaces(v)
 }
 
 // namespaceCreate creates a namespace via the admin API (NamespaceForm:

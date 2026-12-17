@@ -75,14 +75,14 @@ PostgreSQL connector（PG 12+，已在 16 / 17 / 18 实测），基于纯 Go 驱
 
 ```json
 {
-  "columns": [{ "name": "id", "type": "INT4" }],
+  "columns": [{ "name": "id", "type": "INT4" }, { "name": "name", "type": "TEXT" }],
   "rows": [[1, "a"]],
   "row_count": 1,
   "rows_affected": 0
 }
 ```
 
-- 分流时跳过前导空白、左括号和注释。以 `SELECT/TABLE/VALUES/EXPLAIN/SHOW` 开头的语句返回结果集。其余语句走 Exec 路径，返回 `rows_affected`。
+- 分流时跳过前导空白、左括号和注释。以 `SELECT/TABLE/VALUES/EXPLAIN/SHOW` 开头的语句，以及含顶层 `RETURNING` 的 `INSERT/UPDATE/DELETE/MERGE` 返回结果集。注释、字符串、美元引号和带引号的标识符中的 `RETURNING` 不参与判断。普通写操作返回 `rows_affected`。
 - 单条 `WITH` 语句按最外层操作分流。例如 `WITH … SELECT` 返回结果集，`WITH … UPDATE` 和 `WITH … DELETE` 默认报告影响行数。最外层有 `RETURNING` 时仍返回结果集。例如 `WITH moved AS (DELETE FROM tasks RETURNING id) INSERT INTO archive SELECT id FROM moved` 返回插入行数，内部的 `RETURNING` 仅供外层语句使用。没有结果集的写操作会在执行前拒绝 `--stream`。
 - 结果行数超过 `--limit`（默认 1000）时截断并置 `meta.truncated: true`（多读一行判断）；`--limit 0` 表示不截断。
 - envelope 的 `meta.connector` 恒为 `postgres`，`meta.connection` 为实际连接名。
@@ -99,27 +99,31 @@ PostgreSQL connector（PG 12+，已在 16 / 17 / 18 实测），基于纯 Go 驱
 |---|---|---|---|
 | NULL | `nil` | `NULL`（暗灰斜体） | `null` |
 | INT2/INT4/INT8/OID | `int64` | 原样数字（青） | number |
-| FLOAT4/FLOAT8 | `float64` | 原样数字（青） | number |
-| NUMERIC | `[]byte` → string | 精度无损文本（青） | string |
+| FLOAT4/FLOAT8 | `float64` | 原样数字（青） | 有限数为 number，其他值为字符串 `NaN`、`+Inf`、`-Inf` |
+| NUMERIC | `string` | 精度无损文本 | string |
 | BOOL | `bool` | `true`/`false` | bool |
-| TEXT/VARCHAR/BPCHAR/NAME | `[]byte` → string | 原文（绿） | string |
-| UUID / JSON / JSONB | `[]byte` → string | 原文（JSONB 为服务端规范化文本） | string |
-| 数组（`_TEXT` 等） | `[]byte` → string | PG 数组字面量 `{a,b,c}` | string |
+| TEXT/VARCHAR/BPCHAR/NAME / UUID | `string` | 原文（绿） | string |
+| JSON / JSONB | `[]byte` → string | 原文（JSONB 为服务端规范化文本） | string |
+| 数组（`_TEXT` 等） | `string` | PG 数组字面量 `{a,b,c}` | string |
 | TIMESTAMP | `time.Time`（UTC 标记） | `2024-02-29 12:34:56.789`（黄） | RFC3339（`...Z`） |
 | TIMESTAMPTZ | `time.Time`（客户端本地时区） | `2024-02-29 15:04:56.789 +08:00`（保留时区偏移，黄） | RFC3339（带偏移） |
 | DATE | `time.Time` | `2024-02-29`（黄） | RFC3339 |
 | BYTEA | `[]byte`（保留原始字节） | `0xDEADBEEF`（大写 hex，品红） | `0x` hex string |
 
-- 时区说明：TIMESTAMPTZ 由 pgx 转为客户端进程本地时区的 `time.Time`，文本布局含时区偏移（`-07:00` 形式），JSON 为 RFC3339；TIMESTAMP（无时区）不追加偏移。
+- 时区说明：TIMESTAMPTZ 由 pgx 转为客户端进程本地时区的 `time.Time`，文本布局含时区偏移（`-07:00` 形式），JSON 为 RFC3339；TIMESTAMP（无时区）不追加偏移。超出四位年份范围的日期在 JSON/JSONL 中使用扩展年份字符串，例如 `10000-01-01T00:00:00Z`。
 - 二进制恒为 hex（不提供开关）：bytea 经 `output.IsBinaryType("BYTEA")` 识别，文本渲染为 `0x` 大写 hex，JSON 同样为 hex 字符串（不出现 base64），与 mysql 的 `--binary-as-hex` 语义一致。
 - 彩色着色作用于 table 与 plain 两种文本模式；tsv/json 永不着色。
 - table 模式在表格总宽超过终端宽度时从最宽列开始压缩单元格；plain/tsv/json 一律不截断。
 
 ## execute 与 query 的分工
 
-- `query` 取数优先：按首关键词自动分流，SELECT 类返回结果集，其余报 `rows_affected`——自动分流是便利。
+- `query` 根据外层操作与 `RETURNING` 子句自动分流，返回结果集或影响行数。
 - `execute` 显式执行：任意语句（含 SELECT）无条件走 `ExecContext`，只报 `rows_affected`，结果集丢弃。输入通道与 query 完全一致（位置参数 / `--file` / `--file -` / stdin 管道，互斥校验相同），支持 `--db` 临时换库。
 - readonly 行为不同：query 过首关键字白名单守卫（只拦写）；execute 一律拒绝（含 SELECT），错误同为 `READONLY_VIOLATION` 且拨号前发生。
+
+## schema 列定义
+
+汇总与单表描述都使用 `pg_catalog.format_type`，保留数组元素长度、时间精度、numeric 精度与自定义类型。汇总支持 `--schema` 过滤。列的 `default` 只表示普通默认值，生成列表达式与自增标识模式分别放在 `generation_expression`、`identity_generation`。汇总文本末尾追加这两列，JSON 仅在适用时包含对应字段。
 
 ## 运维命令
 
@@ -208,14 +212,14 @@ PostgreSQL connector（PG 12+，已在 16 / 17 / 18 实测），基于纯 Go 驱
 ## 示例
 
 ```sh
-muxcat postgres conn add prod --host db.internal --username app --password s3cret --database shop --set-default
+muxcat postgres conn add prod --host db.example.com --username app --password s3cret --database shop --set-default
 muxcat postgres conn test prod
 muxcat postgres query "SELECT id, email FROM users LIMIT 5"
 muxcat postgres query --file report.sql --json
 echo "SELECT * FROM pg_stat_activity" | muxcat postgres query --db analytics
 muxcat postgres tables --schema public
 muxcat postgres schema users
-muxcat postgres conn add ro --host db.internal --username app --database shop --readonly
+muxcat postgres conn add ro --host db.example.com --username app --database shop --readonly
 muxcat postgres query -c ro "SELECT 1"              # 放行
 muxcat postgres query -c ro "DROP TABLE users"      # READONLY_VIOLATION（拨号前拦截）
 ```
@@ -224,7 +228,6 @@ muxcat postgres query -c ro "DROP TABLE users"      # READONLY_VIOLATION（拨�
 
 - `WITH` 分流采用词法判断，无法识别外层操作时仍按查询处理。
 - 单语句限制；无事务接口。`COPY ... FROM STDIN` 走 Exec 会因无数据流而报错（归类 `QUERY_ERROR`）。
-- 无参 `schema` 的列类型取自 `information_schema`（varchar/numeric 已拼回长度与精度修饰符）；单表 describe 用 `pg_catalog.format_type` 输出完整类型。
 - 数组值以 PG 数组字面量文本呈现（`{a,b,c}`），不做元素级结构化。
 - `databases` 的 size 列需要各库的 CONNECT 权限（或 `pg_read_all_stats` 成员），否则由服务端报错归类 `QUERY_ERROR`。
 - 单连接串行执行；每次命令新建并关闭连接池。

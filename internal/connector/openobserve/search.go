@@ -3,18 +3,46 @@ package openobserve
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/ravenmk2/muxcat/internal/cli"
 	"github.com/ravenmk2/muxcat/internal/connector/httpclient"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
 type searchResult struct {
-	Hits []json.RawMessage `json:"hits"`
-	raw  json.RawMessage
+	Hits    []json.RawMessage `json:"hits"`
+	Partial bool              `json:"is_partial"`
+	raw     json.RawMessage
+}
+
+func (r *searchResult) render(cmd *cobra.Command, name string, start time.Time, sql string) error {
+	result := &output.Result{JSONData: r.raw}
+	if !cli.JSONMode(cmd) {
+		var err error
+		result.Columns, result.Rows, err = hitsToTable(r.Hits, projection(sql))
+		if err != nil {
+			return err
+		}
+		result.CellStyle = &output.CellStyle{NullText: "NULL"}
+	}
+	return renderRows(cmd, name, start, result, r.Partial)
+}
+
+// When JSON returns the full API response, the text row limit must not mark
+// that response as truncated. Only the server can indicate partial results.
+func renderRows(cmd *cobra.Command, name string, start time.Time, result *output.Result, partial bool) error {
+	if !cli.JSONMode(cmd) {
+		if partial {
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Warning: OpenObserve returned partial results")
+		}
+		result.Rows, _ = output.ApplyLimit(result.Rows, cli.FlagLimit(cmd))
+	}
+	return cli.RenderResult(cmd, result, meta(name, start, partial))
 }
 
 func (c *client) search(cmd *cobra.Command, path string, body []byte, from, to time.Time) (*searchResult, error) {

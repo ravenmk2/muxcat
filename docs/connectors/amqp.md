@@ -108,6 +108,8 @@ amqp exchange publish <name> --routing-key K (--payload P | --payload-file F)
 
 分层职责：`--persistent`（delivery_mode=2 快捷 flag）> `--props`（标准属性全量入口）> `--headers k=v,...`（自定义业务头：0.9.1 进 headers table，1.0 进 application-properties）。不为单个属性开独立 flag（避免与 `--props` 优先级打架）。1.0 的 to/reply-to/group-id 由寻址逻辑控制，不开放 `--props` 设置。
 
+发送时 `timestamp` 可用整数 Unix 秒或 RFC 3339，0.9.1 支持整秒，1.0 支持毫秒。1.0 的 `expiration` 接受 1 至 4294967295 的毫秒数字符串，零值会被驱动省略，因此拒绝。
+
 ### consume
 
 ```
@@ -117,6 +119,8 @@ amqp consume <queue> [--count N（默认 1）] [--timeout 30s] [--ack|--reject|-
 - 一次性模式：收满 N 条或超时退出，envelope 一次返回；文本列 `exchange, routing_key, redelivered, payload`（payload 截断同 rmq 惯例）。**空队列超时**：一条都没收到且超时 → `TIMEOUT`（exit 3）；收到部分消息则正常返回已收部分。
 - 定居语义默认 `--requeue`（非破坏，readonly 可用）；`--ack`/`--reject` 破坏语义，readonly 拦截。
 - 1.0 消费时 message annotations 带 `x-exchange`/`x-routing-key`；0.9.1 从 delivery 字段取，输出列对齐。
+- `consume` 和 `queue get` 拼接全部 AMQP 1.0 Data 段，支持字符串和二进制 Value。遇到 Sequence 或其他类型的 Value 会在确认前报错。二进制标识符及非 UTF-8 的 user_id 用 `{"base64":"..."}` 表示。
+- 两个命令的 `--file` 只创建新文件。写入失败会清理本批新建文件，消息可重新投递。破坏性确认在文件写入、文本输出或 JSON 编码成功后进行。JSON 成功结果在确认后发送，管道中断仍可能丢失输出。确认中途失败会报告已完成数，保留已写入文件。
 - **`--follow` 流式模式**：首版不实现。其 NDJSON 契约属全局输出契约（见下）。
 
 ### binding 组

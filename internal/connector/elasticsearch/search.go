@@ -17,10 +17,6 @@ import (
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
-// maxSourceColumns caps the extra _source columns in the search table;
-// wider documents should be read via --json.
-const maxSourceColumns = 15
-
 func newSearchCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "search <index>",
@@ -29,9 +25,10 @@ func newSearchCmd() *cobra.Command {
 request body (--file). The two are mutually exclusive; --file owns the
 whole DSL body, so --size/--from/--sort cannot be combined with it.
 The table includes _id, _score, requested _source and fields columns,
-and returned hit fields. Missing explicit columns show NULL. Extra
-_source columns fill the remaining 15-column budget. --json carries
-the complete response and preserves numeric precision.`,
+and all returned source and hit fields. Missing explicit columns show
+NULL. Multi-index results include _index. --json carries the complete
+response. Timeouts, failed shards and early termination mark partial
+results with meta.truncated and produce a warning in text modes.`,
 		Args: cli.ExactArgs(1, "<index>", "index"),
 		Example: `  muxcat es search app-logs --query "level:error" --size 20
   muxcat es search app-logs -q "status:[500 TO 599]" --sort "@timestamp:desc"
@@ -83,20 +80,15 @@ the complete response and preserves numeric precision.`,
 			if err != nil {
 				return err
 			}
-			columns, rows := searchTable(sr.hits, requestedColumns(body)...)
-			message := fmt.Sprintf("%d hits (total %d, %d ms)", len(sr.hits), sr.total, sr.took)
-			if sr.relation == "gte" {
-				message = fmt.Sprintf("%d hits (total >= %d, %d ms)", len(sr.hits), sr.total, sr.took)
+			result := &output.Result{JSONData: sr.raw}
+			if !cli.JSONMode(cmd) {
+				result.Columns, result.Rows = searchTable(sr.hits, requestedColumns(body)...)
+				if sr.partial {
+					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Warning: partial search results (timeout, failed shards or early termination). See --json for details.")
+				}
 			}
-			if sr.timedOut {
-				message += ", timed out"
-			}
-			return cli.RenderResult(cmd, &output.Result{
-				Columns:  columns,
-				Rows:     rows,
-				Message:  message,
-				JSONData: sr.raw,
-			}, meta(name, start, int64(len(sr.hits)) < sr.total))
+			truncated := sr.partial || int64(len(sr.hits)) < sr.total || sr.relation == "gte"
+			return cli.RenderResult(cmd, result, meta(name, start, truncated))
 		},
 	}
 	c.Flags().StringP("query", "q", "", "Lucene query_string (e.g. level:error)")
@@ -145,6 +137,7 @@ func searchBody(query string, size, from int, sorts []string) ([]byte, error) {
 
 // searchHit is one entry of hits.hits.
 type searchHit struct {
+	index  string
 	id     string
 	score  any
 	source map[string]any
@@ -154,8 +147,7 @@ type searchHit struct {
 // searchResult is the parsed _search response.
 type searchResult struct {
 	raw      json.RawMessage
-	took     int64
-	timedOut bool
+	partial  bool
 	total    int64
 	relation string
 	hits     []searchHit
@@ -166,11 +158,15 @@ type searchResult struct {
 // {"value":N,"relation":"eq|gte"} (8/9 default).
 func parseSearchResponse(raw []byte) (*searchResult, error) {
 	var decoded struct {
-		Took     int64 `json:"took"`
-		TimedOut bool  `json:"timed_out"`
-		Hits     struct {
+		TimedOut        bool `json:"timed_out"`
+		TerminatedEarly bool `json:"terminated_early"`
+		Shards          struct {
+			Failed int `json:"failed"`
+		} `json:"_shards"`
+		Hits struct {
 			Total json.RawMessage `json:"total"`
 			Hits  []struct {
+				Index  string         `json:"_index"`
 				ID     string         `json:"_id"`
 				Score  any            `json:"_score"`
 				Source map[string]any `json:"_source"`
@@ -182,17 +178,19 @@ func parseSearchResponse(raw []byte) (*searchResult, error) {
 		return nil, output.NewError(output.CodeQueryError,
 			"response is not valid JSON: "+err.Error(), "")
 	}
+	if decoded.Hits.Hits == nil {
+		return nil, output.NewError(output.CodeQueryError, "search response is missing hits.hits", "check the Elasticsearch endpoint")
+	}
 	total, relation := parseHitsTotal(decoded.Hits.Total)
 
 	sr := &searchResult{
 		raw:      json.RawMessage(raw),
-		took:     decoded.Took,
-		timedOut: decoded.TimedOut,
+		partial:  decoded.TimedOut || decoded.TerminatedEarly || decoded.Shards.Failed > 0,
 		total:    total,
 		relation: relation,
 	}
 	for _, h := range decoded.Hits.Hits {
-		sr.hits = append(sr.hits, searchHit{id: h.ID, score: h.Score, source: h.Source, fields: h.Fields})
+		sr.hits = append(sr.hits, searchHit{index: h.Index, id: h.ID, score: h.Score, source: h.Source, fields: h.Fields})
 	}
 	return sr, nil
 }
@@ -225,8 +223,10 @@ type searchColumn struct {
 
 func requestedColumns(body []byte) []searchColumn {
 	var dsl struct {
-		Source any   `json:"_source"`
-		Fields []any `json:"fields"`
+		Source    any   `json:"_source"`
+		Fields    []any `json:"fields"`
+		DocValues []any `json:"docvalue_fields"`
+		Stored    any   `json:"stored_fields"`
 	}
 	if jsonutil.Unmarshal(body, &dsl) != nil {
 		return nil
@@ -267,11 +267,18 @@ func requestedColumns(body []byte) []searchColumn {
 	} else {
 		add(source, false)
 	}
-	for _, v := range dsl.Fields {
+	for _, v := range slices.Concat(dsl.Fields, dsl.DocValues) {
 		if obj, ok := v.(map[string]any); ok {
 			v = obj["field"]
 		}
 		add(v, true)
+	}
+	if stored, ok := dsl.Stored.([]any); ok {
+		for _, name := range stored {
+			add(name, true)
+		}
+	} else if dsl.Stored != "_none_" {
+		add(dsl.Stored, true)
 	}
 	return cols
 }
@@ -290,7 +297,11 @@ func searchTable(hits []searchHit, selected ...searchColumn) ([]string, [][]any)
 	}
 	explicit := len(cols)
 	sourceKeys, fieldKeys := map[string]bool{}, map[string]bool{}
+	multiIndex := false
 	for _, h := range hits {
+		if h.index != hits[0].index {
+			multiIndex = true
+		}
 		for k := range h.source {
 			sourceKeys[k] = true
 		}
@@ -302,13 +313,14 @@ func searchTable(hits []searchHit, selected ...searchColumn) ([]string, [][]any)
 		add(searchColumn{k, true})
 	}
 	for _, k := range slices.Sorted(maps.Keys(sourceKeys)) {
-		if len(cols) >= max(maxSourceColumns, explicit) {
-			break
-		}
 		add(searchColumn{k, false})
 	}
 	headers := []string{"_id", "_score"}
 	used := map[string]bool{"_id": true, "_score": true}
+	if multiIndex {
+		headers = append(headers, "_index")
+		used["_index"] = true
+	}
 	for _, c := range cols {
 		label := c.name
 		prefix := "_source."
@@ -327,6 +339,9 @@ func searchTable(hits []searchHit, selected ...searchColumn) ([]string, [][]any)
 	rows := make([][]any, 0, len(hits))
 	for _, h := range hits {
 		row := []any{h.id, cellValue(h.score)}
+		if multiIndex {
+			row = append(row, h.index)
+		}
 		for i, c := range cols {
 			var v any
 			if c.field {
@@ -355,15 +370,12 @@ func sourceValue(value any, name string) any {
 			return sourceValue(v[key], rest)
 		}
 	case []any:
-		var values []any
-		for _, entry := range v {
-			if child := sourceValue(entry, name); child != nil {
-				values = append(values, child)
-			}
+		// Preserve object positions across projections of sibling fields.
+		values := make([]any, len(v))
+		for i, entry := range v {
+			values[i] = sourceValue(entry, name)
 		}
-		if len(values) > 0 {
-			return values
-		}
+		return values
 	}
 	return nil
 }

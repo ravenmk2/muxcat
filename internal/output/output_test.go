@@ -2,10 +2,12 @@ package output
 
 import (
 	"bytes"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -143,6 +145,41 @@ func TestPlainRendererSnapshot(t *testing.T) {
 	want := "name   age\nalice  30\nbob\n"
 	if buf.String() != want {
 		t.Fatalf("plain render mismatch:\ngot:\n%q\nwant:\n%q", buf.String(), want)
+	}
+}
+
+func TestTabularTextPreservesCellBoundaries(t *testing.T) {
+	r := &Result{Columns: []string{"name\talias", "value"}, Rows: [][]any{{"a\nb\tc", "ends with a quote\" and a space "}}, CellStyle: testCellStyle}
+	var buf bytes.Buffer
+	if err := NewRenderer(ModeTSV, false).Render(&buf, r); err != nil {
+		t.Fatal(err)
+	}
+	reader := csv.NewReader(&buf)
+	reader.Comma = '\t'
+	records, err := reader.ReadAll()
+	if err != nil || !reflect.DeepEqual(records, [][]string{r.Columns, {"a\nb\tc", "ends with a quote\" and a space "}}) {
+		t.Fatalf("TSV records = %q, err = %v", records, err)
+	}
+	buf.Reset()
+	if err := NewRenderer(ModePlain, false).Render(&buf, r); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(buf.String(), "and a space \n") {
+		t.Errorf("plain row lost trailing space: %q", buf.String())
+	}
+	buf.Reset()
+	if err := NewRenderer(ModePlain, false).Render(&buf, &Result{Value: map[string]any{"value": "line\n\n"}}); err != nil {
+		t.Fatal(err)
+	}
+	if buf.String() != "value: line\n\n\n" {
+		t.Errorf("plain value lost trailing newline: %q", buf.String())
+	}
+}
+
+func TestPayloadPreviewKeepsWholeRunes(t *testing.T) {
+	prefix := strings.Repeat("a", 1023)
+	if got := PayloadPreview([]byte(prefix + "猫")); got != prefix+"... (truncated, 1026 bytes total)" {
+		t.Errorf("unexpected payload preview: %q", got)
 	}
 }
 

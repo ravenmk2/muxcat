@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"math"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/config"
+	"github.com/ravenmk2/muxcat/internal/jsonutil"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
@@ -33,14 +35,14 @@ type defaults struct {
 	output   string
 	color    string
 	timeout  string
-	limit    float64
+	limit    int
 	hasLimit bool
 }
 
 // loadDefaults reads props.defaults from config.json. Missing or broken
 // config yields zero values and never blocks the command.
 func loadDefaults() defaults {
-	doc, err := config.Load(config.MainFile)
+	doc, err := config.LoadMain()
 	if err != nil {
 		return defaults{}
 	}
@@ -50,7 +52,9 @@ func loadDefaults() defaults {
 	out.output, _ = m["output"].(string)
 	out.color, _ = m["color"].(string)
 	out.timeout, _ = m["timeout"].(string)
-	out.limit, out.hasLimit = m["limit"].(float64)
+	if limit, ok := jsonutil.Int64(m["limit"]); ok && limit >= 0 && limit <= math.MaxInt {
+		out.limit, out.hasLimit = int(limit), true
+	}
 	return out
 }
 
@@ -102,7 +106,7 @@ func FlagLimit(cmd *cobra.Command) int {
 		}
 	}
 	if d := commandDefaults(cmd); d.hasLimit {
-		return int(d.limit)
+		return d.limit
 	}
 	return DefaultLimit
 }

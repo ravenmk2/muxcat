@@ -33,9 +33,10 @@ func newServiceLsCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "ls",
 		Short: "List services in the namespace",
+		Long:  "List matching services across pages up to --limit (0 reads all pages).",
 		Args:  cobra.NoArgs,
 		Example: `  muxcat nacos service ls
-  muxcat nacos service ls --limit 20 --json`,
+  muxcat nacos service ls -g BIZ_GROUP --limit 20 --json`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			start := time.Now()
 			name, conn, cl, err := openForCmd(cmd)
@@ -44,29 +45,23 @@ func newServiceLsCmd() *cobra.Command {
 			}
 			namespace := namespaceOf(cmd, conn)
 			limit := cli.FlagLimit(cmd)
-			pageSize := limit
-			if pageSize <= 0 || pageSize > 500 {
-				pageSize = 500
-			}
 			if err := cl.ensureReady(cmd.Context()); err != nil {
 				return err
 			}
-			page, err := cl.api().serviceList(cmd.Context(), namespace, 1, pageSize)
+			rows, truncated, err := collectPages(limit, func(page, size int) (*listPage, error) {
+				return cl.api().serviceList(cmd.Context(), namespace, cli.FlagString(cmd, "group"), page, size)
+			})
+			result := &output.Result{Columns: []string{"service", "group"}, Rows: rows, CellStyle: cellStyle}
 			if err != nil {
-				return err
+				if len(rows) == 0 {
+					return err
+				}
+				return cli.RenderPartial(cmd, result, meta(name, start, true), err)
 			}
-			rows := make([][]any, 0, len(page.Services))
-			for _, s := range page.Services {
-				rows = append(rows, []any{s.Name, s.Group})
-			}
-			rows, truncated := output.ApplyLimit(rows, limit)
-			return cli.RenderResult(cmd, &output.Result{
-				Columns:   []string{"service", "group"},
-				Rows:      rows,
-				CellStyle: cellStyle,
-			}, meta(name, start, truncated))
+			return cli.RenderResult(cmd, result, meta(name, start, truncated))
 		},
 	}
+	c.Flags().StringP("group", "g", "", "service group (2.x defaults to DEFAULT_GROUP)")
 	addNamespaceFlag(c)
 	return c
 }

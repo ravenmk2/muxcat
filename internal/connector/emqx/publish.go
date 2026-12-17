@@ -26,6 +26,7 @@ one of --payload or --file (- reads stdin); a non-UTF-8 payload is sent
 base64-encoded (payload_encoding=base64). A 202 answer carrying
 {"message":"no_matching_subscribers","reason_code":16} is a normal
 result (no subscriber matched) and is rendered as data, not an error.
+Use --payload '' with --retain to clear a retained message.
 Blocked on readonly connections.`,
 		Args: cli.ExactArgs(1, "<topic>", "topic"),
 		Example: `  muxcat emqx pub sensors/temp --payload '{"t":21.5}' --qos 1
@@ -103,7 +104,7 @@ func resolvePayload(cmd *cobra.Command) (string, error) {
 	payload := cli.FlagString(cmd, "payload")
 	file := cli.FlagString(cmd, "file")
 	switch {
-	case payload != "" && file != "":
+	case cmd.Flags().Changed("payload") && cmd.Flags().Changed("file"):
 		return "", output.NewError(output.CodeMissingArgument,
 			"--payload and --file are mutually exclusive", "pass exactly one payload source")
 	case payload == "-", file == "-":
@@ -112,13 +113,13 @@ func resolvePayload(cmd *cobra.Command) (string, error) {
 				"- reads the payload from stdin, but stdin is a terminal",
 				"pipe the payload in, or pass a literal string / a file path")
 		}
-		raw, err := io.ReadAll(os.Stdin)
+		raw, err := io.ReadAll(cmd.InOrStdin())
 		if err != nil {
 			return "", output.NewError(output.CodeGeneral,
 				"cannot read payload from stdin: "+err.Error(), "")
 		}
 		return string(raw), nil
-	case payload != "":
+	case cmd.Flags().Changed("payload"):
 		return payload, nil
 	case file != "":
 		raw, err := os.ReadFile(file)

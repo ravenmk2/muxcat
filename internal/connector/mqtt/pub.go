@@ -21,9 +21,10 @@ func newPubCmd() *cobra.Command {
 		Use:   "pub <topic>",
 		Short: "Publish a message to a topic",
 		Long: `Publish a message to an MQTT topic. The payload comes from
---payload, --payload-file (capped at 1MB), or --payload - (stdin);
+--payload, --payload-file (capped at 1 MiB), or --payload - (stdin);
 exactly one source is required. For QoS 1/2 the command returns
-after the broker acknowledgment (PUBACK/PUBCOMP). --count repeats
+after the broker acknowledgment (PUBACK/PUBCOMP). Rejected MQTT 5
+acknowledgments fail the command and do not count as sent. --count repeats
 the message; a first-send failure aborts, a mid-loop failure reports
 the partial count. pub is a write operation and is refused on
 readonly connections before any dialing happens.`,
@@ -82,7 +83,7 @@ readonly connections before any dialing happens.`,
 		},
 	}
 	c.Flags().String("payload", "", "message payload ('-' reads stdin; mutually exclusive with --payload-file)")
-	c.Flags().String("payload-file", "", "read the payload from a file (max 1MB; mutually exclusive with --payload)")
+	c.Flags().String("payload-file", "", "read the payload from a file (max 1 MiB; mutually exclusive with --payload)")
 	c.Flags().Int("qos", 0, "MQTT QoS level: 0 | 1 | 2")
 	c.Flags().Bool("retain", false, "set the retain flag")
 	c.Flags().Int("count", 1, "send the message this many times (1-100000)")
@@ -101,14 +102,18 @@ func resolvePublishPayload(cmd *cobra.Command) ([]byte, error) {
 			"--payload and --payload-file are mutually exclusive", "pass exactly one payload source")
 	}
 	if file != "" {
-		content, err := os.ReadFile(file)
+		f, err := os.Open(file)
 		if err != nil {
 			return nil, output.NewError(output.CodeGeneral,
 				"cannot read payload file "+file+": "+err.Error(), "")
 		}
+		defer func() { _ = f.Close() }()
+		content, err := io.ReadAll(io.LimitReader(f, publishPayloadFileLimit+1))
+		if err != nil {
+			return nil, output.NewError(output.CodeGeneral, "cannot read payload file "+file, "")
+		}
 		if len(content) > publishPayloadFileLimit {
-			return nil, output.NewError(output.CodeConfigInvalid,
-				fmt.Sprintf("payload file too large: %d bytes (limit 1MB)", len(content)), "")
+			return nil, output.NewError(output.CodeConfigInvalid, "payload file too large (limit 1 MiB)", "")
 		}
 		return content, nil
 	}

@@ -1,7 +1,8 @@
 package rabbitmq
 
 import (
-	"fmt"
+	"encoding/json"
+	"net"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -52,7 +53,7 @@ func newConnectionLsCmd() *cobra.Command {
 				cn := obj(item)
 				rows = append(rows, []any{
 					str(cn["name"]), str(cn["user"]), str(cn["vhost"]),
-					str(cn["state"]), numOf(cn["channels"]),
+					str(cn["state"]), cn["channels"],
 					peerAddr(cn), str(cn["protocol"]),
 				})
 			}
@@ -126,9 +127,10 @@ func newConnectionCloseCmd() *cobra.Command {
 
 // peerAddr renders the peer host:port of a connection.
 func peerAddr(cn map[string]any) string {
-	host, port := str(cn["peer_host"]), numOf(cn["peer_port"])
-	if host == "" {
-		return ""
+	host := str(cn["peer_host"])
+	port, ok := cn["peer_port"].(json.Number)
+	if host == "" || !ok {
+		return host
 	}
-	return fmt.Sprintf("%s:%d", host, port)
+	return net.JoinHostPort(host, port.String())
 }

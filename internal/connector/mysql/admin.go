@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"sort"
 	"strconv"
@@ -101,41 +102,38 @@ func showPairs(ctx context.Context, db *sql.DB, query string) (map[string]string
 	return m, nil
 }
 
-// queryRowMap runs a single-row query and returns the row as a column →
-// value map (nil for SQL NULL); ok is false when the result is empty.
-func queryRowMap(ctx context.Context, db *sql.DB, query string) (row map[string]any, ok bool, err error) {
+// queryMaps reads administrative results with version-dependent columns.
+func queryMaps(ctx context.Context, db *sql.DB, query string) ([]map[string]any, error) {
 	rs, err := db.QueryContext(ctx, query)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	defer func() { _ = rs.Close() }()
 	cols, err := rs.Columns()
 	if err != nil {
-		return nil, false, err
-	}
-	if !rs.Next() {
-		if err := rs.Err(); err != nil {
-			return nil, false, err
-		}
-		return nil, false, nil
+		return nil, err
 	}
 	vals := make([]any, len(cols))
 	ptrs := make([]any, len(cols))
 	for i := range vals {
 		ptrs[i] = &vals[i]
 	}
-	if err := rs.Scan(ptrs...); err != nil {
-		return nil, false, err
-	}
-	row = make(map[string]any, len(cols))
-	for i, c := range cols {
-		if b, isBytes := vals[i].([]byte); isBytes {
-			row[c] = string(b)
-		} else {
-			row[c] = vals[i]
+	var rows []map[string]any
+	for rs.Next() {
+		if err := rs.Scan(ptrs...); err != nil {
+			return nil, err
 		}
+		row := make(map[string]any, len(cols))
+		for i, c := range cols {
+			if b, ok := vals[i].([]byte); ok {
+				row[c] = string(b)
+			} else {
+				row[c] = vals[i]
+			}
+		}
+		rows = append(rows, row)
 	}
-	return row, true, nil
+	return rows, rs.Err()
 }
 
 // nullStr flattens a sql.NullString to a string or nil.
@@ -663,50 +661,64 @@ func newReplicationCmd() *cobra.Command {
 		Short: "Show replica status (curated fields, 8.0 naming)",
 		Long: `Show replica status as curated fields with MySQL 8.0 naming (on 5.7
 the Master_*/Slave_* columns are mapped automatically). A server that
-is not replicating reports "not a replica". GTID sets are truncated
-in text output; JSON keeps the full values.`,
+is not replicating reports "not a replica". All replication channels are
+shown. For multiple channels JSON includes a channels array and keeps
+the first channel at the top level for compatibility.`,
 		Args: cobra.NoArgs,
 		Example: `  muxcat mysql replication
   muxcat mysql replication --json`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return withDB(cmd, func(ctx context.Context, db *sql.DB, name string, start time.Time) error {
-				row, ok, err := queryRowMap(ctx, db, "SHOW REPLICA STATUS")
+				rows, err := queryMaps(ctx, db, "SHOW REPLICA STATUS")
 				if err != nil {
 					// MySQL 5.7 / older MariaDB only know SHOW SLAVE STATUS
 					// (same style as the enforceReadonly fallback).
 					var myErr *gomysql.MySQLError
 					if errors.As(err, &myErr) && myErr.Number == 1064 {
-						row, ok, err = queryRowMap(ctx, db, "SHOW SLAVE STATUS")
+						rows, err = queryMaps(ctx, db, "SHOW SLAVE STATUS")
 					}
 				}
 				if err != nil {
 					return classifyErr(err, "query failed")
 				}
-				if !ok {
-					return cli.RenderResult(cmd, &output.Result{
-						Message:  "not a replica",
-						JSONData: map[string]any{"replica": nil},
-					}, meta(name, start, false))
-				}
-				curated := curateReplica(row)
-				display := make(map[string]any, len(curated))
-				for _, f := range replicaFields {
-					v := curated[f.out]
-					if v == nil {
-						display[f.out] = "NULL"
-					} else if s, isStr := v.(string); isStr && (f.out == "retrieved_gtid_set" || f.out == "executed_gtid_set") {
-						display[f.out] = truncateDisplay(s, 80)
-					} else {
-						display[f.out] = v
-					}
-				}
-				return cli.RenderResult(cmd, &output.Result{
-					Value:    display,
-					JSONData: curated,
-				}, meta(name, start, false))
+				return cli.RenderResult(cmd, replicaResult(rows), meta(name, start, false))
 			})
 		},
 	}
+}
+
+func replicaResult(rows []map[string]any) *output.Result {
+	if len(rows) == 0 {
+		return &output.Result{Message: "not a replica", JSONData: map[string]any{"replica": nil}}
+	}
+	first := curateReplica(rows[0])
+	if len(rows) == 1 {
+		display := maps.Clone(first)
+		for key, value := range display {
+			if value == nil {
+				display[key] = "NULL"
+			}
+		}
+		return &output.Result{Value: display, JSONData: first}
+	}
+	// Keep the original first-channel fields for existing JSON consumers.
+	payload := maps.Clone(first)
+	channels := make([]map[string]any, len(rows))
+	columns := make([]string, len(replicaFields))
+	for i, field := range replicaFields {
+		columns[i] = field.out
+	}
+	result := &output.Result{Columns: columns, CellStyle: cellStyle, JSONData: payload}
+	for i, row := range rows {
+		channels[i] = curateReplica(row)
+		cells := make([]any, len(columns))
+		for j, column := range columns {
+			cells[j] = channels[i][column]
+		}
+		result.Rows = append(result.Rows, cells)
+	}
+	payload["channels"] = channels
+	return result
 }
 
 // replicaFields pairs each curated output field (MySQL 8.0 naming) with
@@ -716,6 +728,7 @@ var replicaFields = []struct {
 	modern string
 	legacy string
 }{
+	{"channel_name", "Channel_Name", "Channel_Name"},
 	{"source_host", "Source_Host", "Master_Host"},
 	{"source_port", "Source_Port", "Master_Port"},
 	{"source_user", "Source_User", "Master_User"},
@@ -740,16 +753,4 @@ func curateReplica(row map[string]any) map[string]any {
 		out[f.out] = v
 	}
 	return out
-}
-
-// truncateDisplay shortens a long single-line value (e.g. a GTID set) for
-// display, keeping the head.
-func truncateDisplay(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	if max <= 1 {
-		return s[:max]
-	}
-	return s[:max-1] + "…"
 }

@@ -2,12 +2,14 @@ package amqp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	amqp10 "github.com/Azure/go-amqp"
 	amqp091 "github.com/rabbitmq/amqp091-go"
@@ -18,6 +20,101 @@ import (
 	"github.com/ravenmk2/muxcat/internal/secret"
 	"github.com/ravenmk2/muxcat/schema"
 )
+
+func TestMessageBodiesAndProperties(t *testing.T) {
+	stamp := time.UnixMilli(1700000000123).UTC()
+	m, err := normalize10(&amqp10.Message{
+		Data: [][]byte{{0xff}, {'x', 0}},
+		Properties: &amqp10.MessageProperties{
+			MessageID: uint64(1<<64 - 1), CorrelationID: []byte{255},
+			UserID: []byte{255}, CreationTime: &stamp,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(messageData(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"payload":"/3gA"`, `"message_id":18446744073709551615`, `"correlation_id":{"base64":"/w=="}`, `"user_id":{"base64":"/w=="}`, `"timestamp":"2023-11-14T22:13:20.123Z"`} {
+		if !bytes.Contains(raw, []byte(want)) {
+			t.Errorf("missing %s in %s", want, raw)
+		}
+	}
+	for _, v := range []any{"value", []byte("value")} {
+		d, err := normalize10(&amqp10.Message{Value: v})
+		if err != nil || string(d.Payload) != "value" {
+			t.Fatalf("value body: %v, %v", d, err)
+		}
+	}
+	for _, msg := range []*amqp10.Message{{Sequence: [][]any{{"value"}}}, {Value: int64(42)}} {
+		if _, err := normalize10(msg); err == nil {
+			t.Error("unsupported body became an empty message")
+		}
+	}
+}
+
+func TestWireBounds(t *testing.T) {
+	legacy := normalize091(amqp091.Delivery{
+		Body: []byte{255, 0}, MessageId: "m", Headers: amqp091.Table{"count": int64(9007199254740993)},
+	})
+	raw, err := json.Marshal(messageData(legacy))
+	if err != nil || !bytes.Contains(raw, []byte(`"count":9007199254740993`)) || !bytes.Contains(raw, []byte(`"payload":"/wA="`)) {
+		t.Fatal("0.9.1 binary payload or integer header lost")
+	}
+	for _, exp := range []string{"4294967296", "12ms", "-5", "0", ""} {
+		if validateWireProps(map[string]any{"expiration": exp}, Protocol10) == nil {
+			t.Errorf("accepted invalid TTL %q", exp)
+		}
+	}
+	props := map[string]any{"expiration": "4294967295", "timestamp": "2025-03-01T00:00:00.123Z"}
+	if validateWireProps(props, Protocol10) != nil || validateWireProps(props, Protocol091) == nil {
+		t.Fatal("incorrect timestamp resolution")
+	}
+	msg := message10(Outgoing{Props: props})
+	if msg.Header.TTL.Milliseconds() != 4294967295 || msg.Properties.CreationTime.Nanosecond() != 123000000 {
+		t.Fatal("property precision lost")
+	}
+}
+
+type testDelivery struct {
+	DeliveryContext
+	acked bool
+}
+
+func (d *testDelivery) Ack(context.Context) error {
+	d.acked = true
+	return nil
+}
+
+func TestFailedExportLeavesDeliveriesUnsettled(t *testing.T) {
+	dir := t.TempDir()
+	old := filepath.Join(dir, "q-1.bin")
+	if err := os.WriteFile(old, []byte("existing"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writePayloads(dir, "q", []*Delivery{{Payload: []byte("one")}, {Payload: []byte("two")}}); err == nil {
+		t.Fatal("overwrote existing file")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "q-0.bin")); !os.IsNotExist(err) {
+		t.Fatal("partial batch remains")
+	}
+	if data, err := os.ReadFile(old); err != nil || string(data) != "existing" {
+		t.Fatal("preexisting file lost")
+	}
+	cmd := cli.NewRoot("test")
+	cmd.SetContext(context.Background())
+	cmd.SetOut(&bytes.Buffer{})
+	if err := cmd.PersistentFlags().Set("json", "true"); err != nil {
+		t.Fatal(err)
+	}
+	dc := &testDelivery{}
+	res := &output.Result{JSONData: make(chan int)}
+	if err := renderDeliveries(cmd, res, output.Meta{}, []DeliveryContext{dc}, "ack"); err == nil || dc.acked {
+		t.Fatal("acknowledged unencodable result")
+	}
+}
 
 // runMuxcat executes through the full root command (including persistent
 // flags and the registry mounts) and returns stdout and the error.
@@ -466,6 +563,9 @@ func TestValidateProps(t *testing.T) {
 }
 
 func TestParseHeaders(t *testing.T) {
+	if _, err := parseHeaders("tenant=eu, tenant=other"); err == nil {
+		t.Error("duplicate header overwrote a previous value")
+	}
 	h, err := parseHeaders("tenant=eu,trace=1")
 	if err != nil || h["tenant"] != "eu" || h["trace"] != "1" {
 		t.Errorf("parseHeaders = %v, %v", h, err)

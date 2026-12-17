@@ -51,7 +51,7 @@ func newConfigGetCmd() *cobra.Command {
 syntax-highlighted on a TTY: the format reported by a 3.x server
 wins, otherwise it is inferred from the dataId suffix (.yaml,
 .json, ...), with a server-side lookup as the last resort (2.x).
---no-highlight disables the coloring; pipes are never colored.`,
+--no-highlight disables the coloring; piped text preserves the exact content, including trailing newlines.`,
 		Args: cli.ExactArgs(1, "<dataId>", "dataId"),
 		Example: `  muxcat nacos config get app.yaml
   muxcat nacos config get app.yaml -g BIZ_GROUP --namespace staging
@@ -71,6 +71,10 @@ wins, otherwise it is inferred from the dataId suffix (.yaml,
 			}
 			content, format, err := cl.api().configGet(cmd.Context(), dataID, group, namespace)
 			if err != nil {
+				return err
+			}
+			if !cli.JSONMode(cmd) && !cli.RuntimeFrom(cmd.Context()).TTY {
+				_, err := io.WriteString(cmd.OutOrStdout(), content)
 				return err
 			}
 			if format == "" {
@@ -136,6 +140,7 @@ func newConfigLsCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "ls",
 		Short: "List configs (blur search) in the namespace",
+		Long:  "List matching configs across pages up to --limit (0 reads all pages).",
 		Args:  cobra.NoArgs,
 		Example: `  muxcat nacos config ls
   muxcat nacos config ls --data-id app --limit 20
@@ -149,27 +154,20 @@ func newConfigLsCmd() *cobra.Command {
 			group := cli.FlagString(cmd, "group")
 			namespace := namespaceOf(cmd, conn)
 			limit := cli.FlagLimit(cmd)
-			pageSize := limit
-			if pageSize <= 0 || pageSize > 500 {
-				pageSize = 500
-			}
 			if err := cl.ensureReady(cmd.Context()); err != nil {
 				return err
 			}
-			page, err := cl.api().configList(cmd.Context(), cli.FlagString(cmd, "data-id"), group, namespace, 1, pageSize)
+			rows, truncated, err := collectPages(limit, func(page, size int) (*listPage, error) {
+				return cl.api().configList(cmd.Context(), cli.FlagString(cmd, "data-id"), group, namespace, page, size)
+			})
+			result := &output.Result{Columns: []string{"dataId", "group", "type"}, Rows: rows, CellStyle: cellStyle}
 			if err != nil {
-				return err
+				if len(rows) == 0 {
+					return err
+				}
+				return cli.RenderPartial(cmd, result, meta(name, start, true), err)
 			}
-			rows := make([][]any, 0, len(page.Items))
-			for _, it := range page.Items {
-				rows = append(rows, []any{it.DataID, it.Group, it.Type})
-			}
-			rows, truncated := output.ApplyLimit(rows, limit)
-			return cli.RenderResult(cmd, &output.Result{
-				Columns:   []string{"dataId", "group", "type"},
-				Rows:      rows,
-				CellStyle: cellStyle,
-			}, meta(name, start, truncated))
+			return cli.RenderResult(cmd, result, meta(name, start, truncated))
 		},
 	}
 	c.Flags().StringP("group", "g", "", "filter by group (exact; empty matches all groups)")
@@ -274,10 +272,10 @@ func resolveContent(cmd *cobra.Command) (string, error) {
 	file := cli.FlagString(cmd, "file")
 	content := cli.FlagString(cmd, "content")
 	switch {
-	case file != "" && content != "":
+	case file != "" && cmd.Flags().Changed("content"):
 		return "", output.NewError(output.CodeMissingArgument,
 			"--file and --content are mutually exclusive", "pass exactly one content source")
-	case content != "":
+	case cmd.Flags().Changed("content"):
 		return content, nil
 	case file == "-":
 		if cli.RuntimeFrom(cmd.Context()).TTY {
@@ -285,7 +283,7 @@ func resolveContent(cmd *cobra.Command) (string, error) {
 				"--file - reads the config content from stdin, but stdin is a terminal",
 				"pipe the content in, or pass a file path")
 		}
-		raw, err := io.ReadAll(os.Stdin)
+		raw, err := io.ReadAll(cmd.InOrStdin())
 		if err != nil {
 			return "", output.NewError(output.CodeGeneral,
 				"cannot read config content from stdin: "+err.Error(), "")

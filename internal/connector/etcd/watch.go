@@ -21,7 +21,9 @@ func newWatchCmd() *cobra.Command {
 --max-events have been seen or --timeout elapses, then print the
 collected batch at once. --rev starts watching at a historical
 revision. This is a bounded collector, not a follower: the command
-always terminates on its own.`,
+always terminates on its own. Non-UTF-8 keys and values use
+{"base64":"..."} objects. If a batch exceeds the event limit,
+meta.truncated is true. Watch errors include events already collected.`,
 		Args: cli.ExactArgs(1, "<key>", "key"),
 		Example: `  muxcat etcd watch mykey
   muxcat etcd watch /services/ --prefix --max-events 20 --timeout 30s
@@ -62,7 +64,9 @@ always terminates on its own.`,
 				opts = append(opts, clientv3.WithRev(rev))
 			}
 			ch := client.Watch(ctx, args[0], opts...)
-			events := make([]map[string]any, 0, maxEvents)
+			events := make([]map[string]any, 0)
+			var watchErr error
+			truncated := false
 		collect:
 			for len(events) < maxEvents {
 				select {
@@ -71,11 +75,13 @@ always terminates on its own.`,
 						break collect
 					}
 					if err := resp.Err(); err != nil {
-						return classifyErr(err, "watch failed")
+						watchErr = classifyErr(err, "watch failed")
+						break collect
 					}
-					for _, ev := range resp.Events {
+					for i, ev := range resp.Events {
 						events = append(events, watchEvent(ev))
 						if len(events) >= maxEvents {
+							truncated = i+1 < len(resp.Events)
 							break collect
 						}
 					}
@@ -83,16 +89,23 @@ always terminates on its own.`,
 					break collect
 				}
 			}
-			items := make([]any, len(events))
-			for i, e := range events {
-				items[i] = e
+			if watchErr != nil && len(events) == 0 {
+				return watchErr
 			}
-			res := &output.Result{JSONData: items}
-			if b, err := json.MarshalIndent(events, "", "  "); err == nil {
+			res := &output.Result{JSONData: events}
+			if !cli.JSONMode(cmd) {
+				b, err := json.MarshalIndent(events, "", "  ")
+				if err != nil {
+					return output.NewError(output.CodeGeneral, "cannot encode watch events", "")
+				}
 				res.Value = string(b)
 				res.Syntax = "json"
 			}
-			return cli.RenderResult(cmd, res, meta(cfg, conn, name, start, false))
+			m := meta(cfg, conn, name, start, truncated)
+			if watchErr != nil {
+				return cli.RenderPartial(cmd, res, m, watchErr)
+			}
+			return cli.RenderResult(cmd, res, m)
 		},
 	}
 	c.Flags().Bool("prefix", false, "watch every key under the prefix")
@@ -117,11 +130,11 @@ func mustWatchTimeout(cmd *cobra.Command) time.Duration {
 func watchEvent(ev *clientv3.Event) map[string]any {
 	e := map[string]any{
 		"type":         ev.Type.String(),
-		"key":          string(ev.Kv.Key),
+		"key":          kvBytes(ev.Kv.Key),
 		"mod_revision": ev.Kv.ModRevision,
 	}
 	if ev.Type != mvccpb.DELETE {
-		e["value"] = string(ev.Kv.Value)
+		e["value"] = kvBytes(ev.Kv.Value)
 	}
 	return e
 }

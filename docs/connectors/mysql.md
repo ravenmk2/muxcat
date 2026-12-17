@@ -43,7 +43,7 @@ MySQL connector（MySQL 5.7+ / 8.x），基于纯 Go 驱动 `github.com/go-sql-d
 | `mysql query ["SQL"] [--db 库] [--file 路径] [--limit N] [--stream jsonl\|tsv]` | 执行 SQL |
 | `mysql execute ["SQL"] [--db 库] [--file 路径]` | 显式执行：任意语句无条件走 Exec，只报 `rows_affected`（结果集丢弃）；readonly 连接一律拒绝 |
 | `mysql tables [--db 库]` | 列出当前库的表与视图（`information_schema.TABLES`） |
-| `mysql schema [--db 库] [table]` | 无参输出所有 BASE TABLE 的 DDL，有参输出单表 DDL（`SHOW CREATE TABLE`）；表不存在报 `QUERY_ERROR` |
+| `mysql schema [--db 库] [table]` | 无参输出所有 BASE TABLE 的 DDL，有参输出指定表或视图的 DDL（`SHOW CREATE TABLE`）；对象不存在报 `QUERY_ERROR` |
 | `mysql databases` | 列出实例上的数据库 |
 | `mysql status [--all]` | 精选状态指标（含派生 qps / InnoDB 命中率）；`--all` 全量 `SHOW GLOBAL STATUS` |
 | `mysql variables [pattern] [--session]` | 服务器变量；pattern 为大小写不敏感子串过滤（非 LIKE 通配） |
@@ -73,7 +73,7 @@ MySQL connector（MySQL 5.7+ / 8.x），基于纯 Go 驱动 `github.com/go-sql-d
 
 ```json
 {
-  "columns": [{ "name": "id", "type": "INT" }],
+  "columns": [{ "name": "id", "type": "INT" }, { "name": "name", "type": "VARCHAR" }],
   "rows": [[1, "a"]],
   "row_count": 1,
   "rows_affected": 0
@@ -102,7 +102,7 @@ MySQL connector（MySQL 5.7+ / 8.x），基于纯 Go 驱动 `github.com/go-sql-d
 | TIME/YEAR | 原文/数字（驱动给 string/int64） | 黄色/青色 | 保持 |
 | 二进制（BINARY/VARBINARY/*BLOB/GEOMETRY/BIT） | `0xDEADBEEF`（大写 hex，对齐 `--binary-as-hex` 语义） | 品红（color 5） | `0x` hex string |
 
-- 时区说明：text 协议下服务端按会话时区发送墙钟时间，驱动 `loc` 只影响 `time.Time` 的时区标签不改变数字，因此去掉尾缀后显示数字与官方 cli 一致。
+- 服务端按会话时区发送墙钟时间。有效日期按原有 UTC 标签输出，文本模式保留墙钟数字。零日期、不完整日期和无效日历日期（如 `0000-00-00`、`2024-00-00`）在所有模式中保留服务端原文。
 - 二进制恒为 hex（不提供开关）：官方 cli 默认直出原始字节对管道不友好，hex 是其 `--binary-as-hex` 推荐语义；同时修复了非 UTF-8 二进制在 JSON 中变 `\ufffd` 的损坏问题。
 - 彩色着色作用于 table 与 plain 两种文本模式（颜色开启时：TTY auto，或显式 `--output` 强制）；tsv/json 永不着色，面向管道与机器处理。
 - table 模式在表格总宽超过终端宽度时从最宽列开始压缩单元格（ANSI 感知截断 + `…` 尾缀，列下限不小于列名宽度与 8）；纯展示层行为，不改数据，`meta.truncated` 仍只表示 `--limit` 行截断。plain/tsv/json 一律不截断。
@@ -166,7 +166,8 @@ MySQL connector（MySQL 5.7+ / 8.x），基于纯 Go 驱动 `github.com/go-sql-d
 
 - `SHOW REPLICA STATUS`；语法不支持（1064，如 MySQL 5.7 / 老 MariaDB）自动回退 `SHOW SLAVE STATUS`。
 - 空结果（非复制实例）→ `Message: "not a replica"` + JSON `{"replica": null}`（ok:true）。
-- 有结果：精选字段 `source_host, source_port, source_user, replica_io_running, replica_sql_running, seconds_behind_source, retrieved_gtid_set, executed_gtid_set, last_error`；输出名按 8.0 命名，5.7 的 `Master_*`/`Slave_*` 自动映射；GTID 集合在文本显示中截断（JSON 保留全量）；多源复制只取第一行。
+- 有结果时输出 `channel_name, source_host, source_port, source_user, replica_io_running, replica_sql_running, seconds_behind_source, retrieved_gtid_set, executed_gtid_set, last_error`，5.7 的 `Master_*`/`Slave_*` 自动映射为 8.0 字段名。plain、tsv 和 JSON 保留完整 GTID 集合。
+- 多通道复制按服务端顺序每通道一行，JSON 保留第一个通道的顶层字段，并在 `channels` 数组中提供全部通道。
 - 复制通道的完整排障信息需要相应权限（如 `REPLICATION CLIENT`）。
 
 ## readonly 双保险
@@ -186,19 +187,19 @@ MySQL connector（MySQL 5.7+ / 8.x），基于纯 Go 驱动 `github.com/go-sql-d
 
 ## DSN 构建
 
-`mysql.NewConfig()` + `FormatDSN()`：`Net=tcp`、`Addr=<host>:<port>`、`DBName=<database 或 --db 覆盖>`、`ParseTime=true`、`MultiStatements=false`；`tls: true` → `TLSConfig="true"`，否则 `"false"`；密码从 `enc:v1:` blob 解密后填入。驱动日志在 `init()` 中被静音（`mysql.SetLogger` + NopLogger），连接失败统一走结构化错误。
+`mysql.NewConfig()` + `FormatDSN()`：`Net=tcp`、`Addr=<host>:<port>`、`DBName=<database 或 --db 覆盖>`、`ParseTime=false`（连接器严格解析日期）、`MultiStatements=false`；`tls: true` → `TLSConfig="true"`，否则 `"false"`；密码从 `enc:v1:` blob 解密后填入。驱动日志在 `init()` 中被静音（`mysql.SetLogger` + NopLogger），连接失败统一走结构化错误。
 
 ## 示例
 
 ```sh
-muxcat mysql conn add prod --host db.internal --username app --password s3cret --database shop --set-default
+muxcat mysql conn add prod --host db.example.com --username app --password s3cret --database shop --set-default
 muxcat mysql conn test prod
 muxcat mysql query "SELECT id, email FROM users LIMIT 5"
 muxcat mysql query --file report.sql --json
 echo "SHOW TABLES" | muxcat mysql query --db analytics
 muxcat mysql tables
 muxcat mysql schema users
-muxcat mysql conn add ro --host db.internal --username app --database shop --readonly
+muxcat mysql conn add ro --host db.example.com --username app --database shop --readonly
 muxcat mysql query -c ro "SELECT 1"              # 放行
 muxcat mysql query -c ro "DROP TABLE users"      # READONLY_VIOLATION（拨号前拦截）
 ```
