@@ -13,7 +13,7 @@ require (
 	github.com/eclipse/paho.golang v0.24.0
 	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/go-sql-driver/mysql v1.10.2
-	github.com/gofrs/flock v0.13.0
+	github.com/gofrs/flock v0.13.2
 	github.com/gorilla/websocket v1.5.3
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/mattn/go-isatty v0.0.24
@@ -25,12 +25,12 @@ require (
 	github.com/redis/go-redis/v9 v9.24.1
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/spf13/cobra v1.10.2
-	github.com/spf13/pflag v1.0.9
-	github.com/zalando/go-keyring v0.2.8
+	github.com/spf13/pflag v1.1.0
+	github.com/zalando/go-keyring v0.2.9
 	go.etcd.io/etcd/api/v3 v3.7.5
 	go.etcd.io/etcd/client/v3 v3.7.5
 	go.mongodb.org/mongo-driver/v2 v2.11.0
-	go.uber.org/zap v1.27.1
+	go.uber.org/zap v1.28.0
 	google.golang.org/grpc v1.86.0
 	modernc.org/sqlite v1.64.0
 )
