@@ -64,10 +64,15 @@ func newUpgradeCmd(version string) *cobra.Command {
 	c := &cobra.Command{
 		Use:   "upgrade",
 		Short: "Upgrade muxcat to the latest or a specified release",
-		Args:  cobra.NoArgs,
-		Example: `  muxcat upgrade --check                 # report availability only
-  muxcat upgrade --yes                   # upgrade to the latest release
-  muxcat upgrade --version v1.2.3 --yes  # pin a target version`,
+		Long: `Upgrade muxcat from GitHub Releases. The latest release is resolved via
+the public release link, with the GitHub API as a fallback. With --version,
+muxcat checks the platform entry in checksums.txt directly, without using
+the API. Use --check to skip downloading and installing the binary.`,
+		Args: cobra.NoArgs,
+		Example: `  muxcat upgrade --check                  # report availability only
+  muxcat upgrade --version v1.2.3 --check # check a version for this platform
+  muxcat upgrade --yes                    # upgrade to the latest release
+  muxcat upgrade --version v1.2.3 --yes   # pin a target version`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			start := time.Now()
 			rt := RuntimeFrom(cmd.Context())
@@ -113,9 +118,13 @@ func newUpgradeCmd(version string) *cobra.Command {
 			}
 			if FlagBool(cmd, "check") {
 				if fancy {
+					next := "muxcat upgrade"
+					if opts.Version != "" {
+						next += " --version " + plan.Tag
+					}
 					_, _ = fmt.Fprintf(out, "muxcat %s is available (current: %s)\nrun %s to upgrade\n",
 						theme.version.Render(plan.To), theme.version.Render(plan.From),
-						theme.header.Render("muxcat upgrade"))
+						theme.header.Render(next))
 					return nil
 				}
 				return RenderResult(cmd, &output.Result{Value: map[string]any{
@@ -180,7 +189,7 @@ func newUpgradeCmd(version string) *cobra.Command {
 		},
 	}
 	c.Flags().Bool("check", false, "check for updates without upgrading")
-	c.Flags().String("version", "", "target version (default: latest release)")
-	c.Flags().Int("attempts", 10, "download attempts before giving up")
+	c.Flags().String("version", "", "target version with optional v prefix (default: latest release)")
+	c.Flags().Int("attempts", upgrade.DefaultAttempts, "maximum attempts per HEAD lookup, API lookup and asset download (1 disables retries)")
 	return c
 }

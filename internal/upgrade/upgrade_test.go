@@ -124,11 +124,8 @@ func testServer(t *testing.T, version string, failFirst *atomic.Int64) (*httptes
 	checksums := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), assetName)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/repos/ravenmk2/muxcat/releases/latest", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprintf(w, `{"tag_name":"v%s"}`, version)
-	})
-	mux.HandleFunc("/api/repos/ravenmk2/muxcat/releases/tags/v"+version, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprintf(w, `{"tag_name":"v%s"}`, version)
+	mux.HandleFunc("HEAD /dl/ravenmk2/muxcat/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/dl/ravenmk2/muxcat/releases/tag/v"+version, http.StatusFound)
 	})
 	mux.HandleFunc("/dl/ravenmk2/muxcat/releases/download/v"+version+"/"+assetName, func(w http.ResponseWriter, _ *http.Request) {
 		if failFirst != nil && failFirst.Add(-1) >= 0 {
@@ -364,12 +361,12 @@ func TestVerifyFileMismatch(t *testing.T) {
 	if err := os.WriteFile(asset, []byte("data"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := verifyFile(asset, map[string]string{"a.tar.gz": strings.Repeat("0", 64)}, "a.tar.gz")
+	err := verifyFile(asset, strings.Repeat("0", 64), "a.tar.gz")
 	e := output.ToError(err)
 	if e.Code != output.CodeUpgradeFailed {
 		t.Fatalf("error code = %s, want UPGRADE_FAILED", e.Code)
 	}
-	if err := verifyFile(asset, map[string]string{}, "a.tar.gz"); err == nil {
+	if _, err := checksumFor("", "a.tar.gz"); err == nil {
 		t.Fatal("missing checksum entry must fail")
 	}
 }

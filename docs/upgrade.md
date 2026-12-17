@@ -8,23 +8,30 @@
 muxcat upgrade                  # 检查并升级到最新 release
 muxcat upgrade --check          # 只检查，不升级
 muxcat upgrade --version 0.3.0  # 升级到指定版本（v 前缀可省）
-muxcat upgrade --attempts 5     # 单个资产的下载尝试次数，默认 10
+muxcat upgrade --version v0.3.0 --check  # 检查该版本的校验清单是否包含当前平台
+muxcat upgrade --attempts 5     # HEAD、API、每个资产各自最多尝试 5 次
 ```
 
 复用全局 flag：`--yes`（跳过确认）、`--json`、`--no-color`。`--timeout` 语义在 upgrade 下特化：显式指定时生效；未指定时默认 **5 分钟**（查询向的 30s 全局默认值和 `props.defaults.timeout` 不适用于几十 MB 的资产下载），约束整个命令（含全部重试）。
 
+`--attempts` 默认 **10**，包含首次请求和最多 9 次重试。HEAD 探测、API 兜底、校验清单下载、安装包下载各自独立计数。设为 1 可关闭重试，HEAD 失败后仍会尝试一次 API。各阶段使用带随机抖动的指数退避，初始上限 500 ms，逐次翻倍，最高 5 秒。查询遇到服务端指定的更长等待时间时遵循服务端要求。
+
 ## 流程
 
 1. **解析（Resolve）**
-   - 默认 `GET /repos/ravenmk2/muxcat/releases/latest`（该端点天然跳过 prerelease）；`--version` 指定时改用 `GET .../releases/tags/v<ver>`。
-   - 设置 `GITHUB_TOKEN` 环境变量时带 `Authorization: Bearer` 头，用于提升匿名 API 限流（60 次/小时/IP）。
+   - 默认向 [GitHub 最新发布链接](https://github.com/ravenmk2/muxcat/releases/latest) 发送 `HEAD`。收到 `302` 后直接读取 `Location`，仅接受同源、同仓库的 `/ravenmk2/muxcat/releases/tag/vX.Y.Z`（绝对 URL 或以 `/` 开始的路径）。不跟随跳转，不解析 HTML，不消耗 REST API 配额。每次检查都重新查询。
+   - HEAD 单次最多等待 5 秒，整个 HEAD 阶段（含退避）最多使用查询开始时剩余时间的一半。探测失败后回退到 `GET https://api.github.com/repos/ravenmk2/muxcat/releases/latest`，单次最多等待 10 秒，同样校验返回的 `tag_name`。
+   - 两种查询都重试网络错误、单次超时、5xx、429 和有明确限流信息的 403。其他 4xx、无效跳转或非法版本号不重试。HEAD 遇到这些情况直接转 API，API 遇到则报错。
+   - 限流时优先读取 `Retry-After`，额度耗尽时也可读取 `X-RateLimit-Reset`。API 限流但未提供恢复时间时至少等待 1 分钟。若剩余时间不足以等待下一次请求，HEAD 提前转 API，API 则直接返回错误和重试提示。
+   - 仅 API 兜底请求使用环境变量 `GITHUB_TOKEN`（如已设置）。网页探测、校验清单和安装包下载都不携带此令牌。
+   - 指定 `--version` 时跳过最新版本探测和 REST API，直接读取 `https://github.com/ravenmk2/muxcat/releases/download/v<ver>/checksums.txt`。版本号可带 `v` 前缀，可显式指定预发布版本。清单必须包含当前平台资产及格式合法的 SHA256 值。`--check` 到此为止，不下载二进制；实际安装时复用本次检查取得的校验值。
    - 版本判定：当前为 `dev`（本地构建）→ 可升级（「转正」）；与 latest 规范化后相等 → already up to date，exit 0（幂等）；当前版本高于 latest 且未指定 `--version` → 不降级，按 up to date 处理；显式 `--version` 指定旧版本 → 尊重用户意图，允许降级。
 2. **确认**：TTY 且未 `--yes` 时用 huh Confirm 确认（**默认 Yes**，回车即确认）；非 TTY 且未 `--yes` 直接报 `UNSUPPORTED_OPERATION` + hint（`re-run with --yes`），绝不等待输入（与全局交互契约一致）。
-3. **下载（Apply）**：资产名 `muxcat_{version}_{GOOS}_{GOARCH}.tar.gz`（Windows 为 `.zip`；资产名不带 v 前缀，下载 URL 的 tag 带 v 前缀），连同 `checksums.txt` 下载到系统临时目录。
-   - 重试：网络错误 / 连接停滞 / 5xx / 429 可重试，其余 4xx 立即失败；指数退避 500ms 起、×2、5s 封顶、全 jitter；总尝试次数为 `--attempts`；整体受 `--timeout` context 约束（超时映射 `TIMEOUT`，错误信息报告**实际**尝试次数）。
+3. **下载（Apply）**：最新版本在确认后先获取 `checksums.txt`，指定版本已有校验值。清单在内存中解析（上限 1 MiB）。安装包下载到系统临时目录，资产名为 `muxcat_{version}_{GOOS}_{GOARCH}.tar.gz`（Windows 为 `.zip`；资产名不带 v 前缀，下载 URL 的 tag 带 v 前缀）。清单和安装包固定使用解析出的同一 tag，均允许 GitHub 的下载跳转。
+   - 下载遇到网络错误、连接停滞、5xx 或 429 时重试，其他 4xx 立即失败。
    - 停滞检测：单次尝试 30s 无任何数据流入（含等待响应头阶段）即中止该次尝试并判为可重试（`IdleTimeout`）；缓慢但持续有数据的下载不受影响，不会被中途掐断。
    - TTY 且非 JSON 模式时在 **stderr** 显示 Bubbles v2 进度条。仅在 table 模式且允许颜色时使用渐变，plain 和 tsv 模式下使用无色进度条。`Content-Length` 未知时显示已下载字节数。
-4. **校验**：解析 `checksums.txt`（`<sha256>  <文件名>` 行格式），对资产做 SHA256 比对；缺条目或不符报 `UPGRADE_FAILED`。
+4. **校验**：将安装包的 SHA256 与清单中对应条目（`<sha256>  <文件名>`）比对，不符报 `UPGRADE_FAILED`。
 5. **解压**：按扩展名选择 tar.gz / zip，取出 `muxcat` / `muxcat.exe`，置 0755。
 6. **自替换**：`os.Executable()` + `EvalSymlinks` 定位真实路径；先在目标目录探测可写性，不可写报 `UPGRADE_FAILED` + hint（换 `~/.local/bin` 或提权）。
    - **Unix**：目标目录写临时文件 → `chmod 0755` → `rename` 原子覆盖（无备份）。
@@ -46,7 +53,7 @@ TTY 且输出模式解析为 table（auto 默认）时，upgrade 走高亮渲染
 | 网络 / API 失败、下载重试耗尽 | `CONNECT_FAILED` | 3 |
 | 下载/API 超时 | `TIMEOUT` | 3 |
 | 非 TTY 未带 `--yes` | `UNSUPPORTED_OPERATION` | 2 |
-| `--attempts` 非法 | `CONFIG_INVALID` | 2 |
+| `--attempts` 或 `--version` 格式非法 | `CONFIG_INVALID` | 2 |
 | release/资产缺失、校验失败、目录不可写、替换失败 | `UPGRADE_FAILED` | 5 |
 
 `UPGRADE_FAILED` 为本次新增错误码（映射执行类退出码 5）。

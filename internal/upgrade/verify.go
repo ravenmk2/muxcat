@@ -48,13 +48,20 @@ func parseChecksums(data string) map[string]string {
 	return sums
 }
 
-// verifyFile checks the file at path against its checksums.txt entry.
-func verifyFile(path string, sums map[string]string, name string) error {
-	want, ok := sums[name]
+func checksumFor(data, name string) (string, error) {
+	want, ok := parseChecksums(data)[name]
 	if !ok {
-		return output.NewError(output.CodeUpgradeFailed,
+		return "", output.NewError(output.CodeUpgradeFailed,
 			"checksums.txt has no entry for "+name, "the release may be incomplete; retry later")
 	}
+	if raw, err := hex.DecodeString(want); err != nil || len(raw) != sha256.Size {
+		return "", output.NewError(output.CodeUpgradeFailed, "invalid SHA256 checksum for "+name, "")
+	}
+	return want, nil
+}
+
+// verifyFile checks the file at path against its checksums.txt entry.
+func verifyFile(path, want, name string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err

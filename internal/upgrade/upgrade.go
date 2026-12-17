@@ -9,6 +9,9 @@ import (
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
+// DefaultAttempts includes the initial request for each lookup and asset.
+const DefaultAttempts = 10
+
 // Options configures an upgrade run.
 type Options struct {
 	// Current is the running binary's version ("dev" for local builds).
@@ -16,7 +19,8 @@ type Options struct {
 	// Version pins the target version (with or without "v"); empty means
 	// the latest release.
 	Version string
-	// Attempts is the per-asset download retry budget (minimum 1).
+	// Attempts applies independently to HEAD, API and each asset.
+	// Zero selects DefaultAttempts.
 	Attempts int
 	// GOOS/GOARCH select the release asset; empty means the runtime values.
 	GOOS   string
@@ -46,6 +50,7 @@ type Plan struct {
 	Asset    string // asset file name for this platform
 	UpToDate bool   // nothing to do (includes running newer than latest)
 	Newer    bool   // current version is newer than the latest release
+	checksum string // populated when checking a pinned release
 }
 
 // Resolve queries GitHub and decides what an upgrade would do. It performs
@@ -56,9 +61,9 @@ func Resolve(ctx context.Context, c *Client, opts Options) (*Plan, error) {
 	var err error
 	pinned := opts.Version != ""
 	if pinned {
-		rel, err = c.ReleaseByTag(ctx, opts.Version)
+		rel, err = pinnedRelease(opts.Version)
 	} else {
-		rel, err = c.LatestRelease(ctx)
+		rel, err = c.LatestRelease(ctx, opts.Attempts)
 	}
 	if err != nil {
 		return nil, err
@@ -68,6 +73,13 @@ func Resolve(ctx context.Context, c *Client, opts Options) (*Plan, error) {
 		To:    rel.Version,
 		Tag:   rel.Tag,
 		Asset: AssetName(rel.Version, goos, goarch),
+	}
+	if pinned {
+		// Validate availability even for --check, without a tag API lookup.
+		p.checksum, err = c.releaseChecksum(ctx, rel, p.Asset, opts.Attempts)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if opts.Current != DevVersion {
 		cur := normalizeVersion(opts.Current)
@@ -121,12 +133,20 @@ func Apply(ctx context.Context, c *Client, p *Plan, opts Options, onProgress fun
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 
+	rel := &Release{Tag: p.Tag, Version: p.To}
+	checksum := p.checksum
+	if checksum == "" {
+		checksum, err = c.releaseChecksum(ctx, rel, p.Asset, opts.Attempts)
+		if err != nil {
+			return nil, err
+		}
+	}
 	assetPath := filepath.Join(tmp, p.Asset)
 	assetFile, err := os.Create(assetPath)
 	if err != nil {
 		return nil, err
 	}
-	if err := c.DownloadAsset(ctx, &Release{Tag: p.Tag, Version: p.To}, p.Asset, assetFile, opts.Attempts, onProgress); err != nil {
+	if err := c.DownloadAsset(ctx, rel, p.Asset, assetFile, opts.Attempts, onProgress); err != nil {
 		_ = assetFile.Close()
 		return nil, err
 	}
@@ -134,23 +154,7 @@ func Apply(ctx context.Context, c *Client, p *Plan, opts Options, onProgress fun
 		return nil, err
 	}
 
-	sumsPath := filepath.Join(tmp, "checksums.txt")
-	sumsFile, err := os.Create(sumsPath)
-	if err != nil {
-		return nil, err
-	}
-	if err := c.DownloadAsset(ctx, &Release{Tag: p.Tag, Version: p.To}, "checksums.txt", sumsFile, opts.Attempts, nil); err != nil {
-		_ = sumsFile.Close()
-		return nil, err
-	}
-	if err := sumsFile.Close(); err != nil {
-		return nil, err
-	}
-	sumsData, err := os.ReadFile(sumsPath)
-	if err != nil {
-		return nil, err
-	}
-	if err := verifyFile(assetPath, parseChecksums(string(sumsData)), p.Asset); err != nil {
+	if err := verifyFile(assetPath, checksum, p.Asset); err != nil {
 		return nil, err
 	}
 
