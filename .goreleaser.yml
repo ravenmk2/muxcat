@@ -25,12 +25,7 @@ changelog:
   sort: asc
   filters:
     exclude:
-      - "^docs:"
-      - "^test:"
-      - "^chore:"
-      - "^ci:"
-      - "^style:"
-      - "^build:"
+      - '^(docs|test|chore|ci|style|build)(\([^)]+\))?:'
       - "Merge pull request"
   groups:
     - title: Features
@@ -39,3 +34,5 @@ changelog:
     - title: Bug Fixes
       regexp: "^fix(\\(.+\\))?:.*$"
       order: 1
+    - title: Other Changes
+      order: 2
