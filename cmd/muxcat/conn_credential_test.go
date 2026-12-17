@@ -44,7 +44,7 @@ func TestConnCredentialUpdate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			args := []string{connector, "conn", "add", "local", "--" + tc.flag, "s3cret", "--readonly", "--timeout", "5s"}
+			args := []string{connector, "conn", "add", "local", "--skip-test", "--" + tc.flag, "s3cret", "--readonly", "--timeout", "5s"}
 			localCommand(t, "", append(args, tc.add...)...)
 			file := connector + ".json"
 			before, err := config.Inspect(file)
@@ -107,9 +107,9 @@ func TestConnEditsKeepCustomFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{
-		{"add", "local", "--host", "127.0.0.1"},
+		{"add", "local", "--skip-test", "--host", "127.0.0.1"},
 		{"set-passwd", "local", "--password", "s3cret"},
-		{"add", "other", "--host", "127.0.0.1"},
+		{"add", "other", "--skip-test", "--host", "127.0.0.1"},
 		{"default", "other"},
 		{"rm", "other", "--yes"},
 		{"rm", "local", "--yes"},
@@ -132,8 +132,8 @@ func TestConnPasswdInputs(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("MUXCAT_HOME", home)
 	localCommand(t, "", "config", "key", "init", "--source=file")
-	localCommand(t, "", "redis", "conn", "add", "local", "--host", "127.0.0.1")
-	localCommand(t, "", "redis", "conn", "add", "other", "--host", "127.0.0.1", "--set-default")
+	localCommand(t, "", "redis", "conn", "add", "local", "--skip-test", "--host", "127.0.0.1")
+	localCommand(t, "", "redis", "conn", "add", "other", "--skip-test", "--host", "127.0.0.1", "--set-default")
 	for _, mode := range []string{"table", "plain", "tsv", "json"} {
 		out := localCommand(t, "", "redis", "conn", "set-passwd", "local", "--password", "s3cret", "--output", mode)
 		if !strings.Contains(out, "Warning: --password") {
@@ -194,14 +194,14 @@ func TestConnPasswdInputs(t *testing.T) {
 func TestConnCredentialAuthModes(t *testing.T) {
 	t.Setenv("MUXCAT_HOME", t.TempDir())
 	localCommand(t, "", "config", "key", "init", "--source=file")
-	localCommand(t, "", "es", "conn", "add", "local", "--url", "http://127.0.0.1:9200", "--apikey", "s3cret")
-	localCommand(t, "", "emqx", "conn", "add", "local", "--url", "http://127.0.0.1:18083", "--api-key", "guest", "--api-secret", "s3cret")
+	localCommand(t, "", "es", "conn", "add", "local", "--skip-test", "--url", "http://127.0.0.1:9200", "--apikey", "s3cret")
+	localCommand(t, "", "emqx", "conn", "add", "local", "--skip-test", "--url", "http://127.0.0.1:18083", "--api-key", "guest", "--api-secret", "s3cret")
 	for _, name := range []string{"es", "emqx"} {
 		localCommand(t, output.CodeConfigInvalid, name, "conn", "set-passwd", "local", "--password", "s3cret")
 	}
-	localCommand(t, "", "es", "conn", "add", "basic", "--url", "http://127.0.0.1:9200", "--username", "guest")
+	localCommand(t, "", "es", "conn", "add", "basic", "--skip-test", "--url", "http://127.0.0.1:9200", "--username", "guest")
 	localCommand(t, output.CodeConfigInvalid, "es", "conn", "set-apikey", "basic", "--apikey", "s3cret")
-	localCommand(t, "", "emqx", "conn", "add", "both", "--url", "http://127.0.0.1:18083", "--username", "guest", "--password", "s3cret")
+	localCommand(t, "", "emqx", "conn", "add", "both", "--skip-test", "--url", "http://127.0.0.1:18083", "--username", "guest", "--password", "s3cret")
 	localCommand(t, output.CodeConfigInvalid, "emqx", "conn", "set-secret", "both", "--api-secret", "s3cret")
 	localCommand(t, "", "emqx", "conn", "set-secret", "both", "--api-key", "guest", "--api-secret", "s3cret")
 	before, err := config.Inspect("emqx.json")

@@ -79,7 +79,7 @@ func setupEnv(t *testing.T) {
 // stderr, which must not pollute JSON assertions).
 func addTestConn(t *testing.T, args ...string) {
 	t.Helper()
-	if _, _, err := runMuxcatSE(t, args...); err != nil {
+	if _, _, err := runMuxcatSE(t, append(args, "--skip-test")...); err != nil {
 		t.Fatalf("%v failed: %v", args, err)
 	}
 }
@@ -138,7 +138,7 @@ func TestConnAddSerializesEncryptedPassword(t *testing.T) {
 
 func TestConnAddProtocol091(t *testing.T) {
 	setupEnv(t)
-	runJSON(t, "amqp", "conn", "add", "legacy",
+	runJSON(t, "amqp", "conn", "add", "legacy", "--skip-test",
 		"--url", "amqp://127.0.0.1:5672", "--protocol", "0.9.1",
 		"--username", "guest", "--set-default")
 	cfg, err := loadConfig()
@@ -152,7 +152,7 @@ func TestConnAddProtocol091(t *testing.T) {
 
 func TestConnAddPasswordFlagWarns(t *testing.T) {
 	setupEnv(t)
-	_, stderr, err := runMuxcatSE(t, "amqp", "conn", "add", "local",
+	_, stderr, err := runMuxcatSE(t, "amqp", "conn", "add", "local", "--skip-test",
 		"--url", "amqp://127.0.0.1:5672", "--password", testPassword)
 	if err != nil {
 		t.Fatal(err)
@@ -249,8 +249,8 @@ func TestConnAddValidation(t *testing.T) {
 
 func TestConnRmAndDefault(t *testing.T) {
 	setupEnv(t)
-	runJSON(t, "amqp", "conn", "add", "a", "--url", "amqp://h1:5672", "--set-default")
-	runJSON(t, "amqp", "conn", "add", "b", "--url", "amqp://h2:5672")
+	runJSON(t, "amqp", "conn", "add", "a", "--skip-test", "--url", "amqp://a.example.com:5672", "--set-default")
+	runJSON(t, "amqp", "conn", "add", "b", "--skip-test", "--url", "amqp://b.example.com:5672")
 	runJSON(t, "amqp", "conn", "default", "b")
 	cfg, err := loadConfig()
 	if err != nil {
@@ -482,7 +482,7 @@ func TestReadonlyViolationBeforeDial(t *testing.T) {
 	setupEnv(t)
 	// The instance is unreachable; a readonly refusal must fire before any
 	// dialing, so the outcome is READONLY_VIOLATION, not CONNECT_FAILED.
-	runJSON(t, "amqp", "conn", "add", "ro",
+	runJSON(t, "amqp", "conn", "add", "ro", "--skip-test",
 		"--url", "amqp://127.0.0.1:1", "--readonly", "--set-default")
 	cases := [][]string{
 		{"amqp", "queue", "declare", "q"},
@@ -553,7 +553,7 @@ func TestSchemaValidate(t *testing.T) {
 
 func TestConfigValidateCommand(t *testing.T) {
 	setupEnv(t)
-	runJSON(t, "amqp", "conn", "add", "local",
+	runJSON(t, "amqp", "conn", "add", "local", "--skip-test",
 		"--url", "amqp://127.0.0.1:5672", "--set-default")
 	env := runJSON(t, "config", "validate")
 	data, _ := env["data"].(map[string]any)

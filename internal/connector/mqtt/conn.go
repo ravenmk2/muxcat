@@ -44,11 +44,11 @@ used when -c/--conn is not passed.`,
 func newConnAddCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "add <name>",
-		Short: "Add a connection (creates an instance of the same name)",
+		Short: "Test and save a connection and its same-named instance",
 		Args:  cli.ExactArgs(1, "<name>", "name"),
 		Example: `  muxcat mqtt conn add local --url mqtt://127.0.0.1:1883 --set-default
-  muxcat mqtt conn add prod --url mqtts://broker.internal:8883 --protocol-version 5 --username deploy --password s3cr3t --set-default
-  muxcat mqtt conn add ws --url ws://broker.internal:8083/mqtt --readonly`,
+  muxcat mqtt conn add prod --url mqtts://broker.example.com:8883 --protocol-version 5 --username deploy --password s3cret --set-default
+  muxcat mqtt conn add ws --url ws://broker.example.com:8083/mqtt --readonly --skip-test`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			name := args[0]
@@ -68,7 +68,7 @@ func newConnAddCmd() *cobra.Command {
 						"missing required flag --url (usage: muxcat mqtt conn add <name> --url <url>)",
 						"--url is required in non-interactive environments")
 				}
-				form, err := promptAddForm()
+				form, err := promptAddForm(cmd)
 				if err != nil {
 					return err
 				}
@@ -136,7 +136,10 @@ func newConnAddCmd() *cobra.Command {
 				Timeout:       timeout,
 				TLSSkipVerify: tlsSkipVerify,
 			}
-			if _, err := store.Add(name, inst, conn, cli.FlagBool(cmd, "set-default")); err != nil {
+			if _, err := cli.AddConnection(cmd, store, name, inst, conn, func() (*output.Result, error) {
+				candidate := &Config{Instances: map[string]Instance{name: inst}}
+				return probeConnection(cmd, candidate, name, conn, start)
+			}); err != nil {
 				return err
 			}
 			return cli.RenderResult(cmd, &output.Result{
@@ -153,7 +156,7 @@ func newConnAddCmd() *cobra.Command {
 	c.Flags().Bool("readonly", false, "allow read operations only")
 	c.Flags().String("timeout", "", "command timeout for this connection, overrides the global --timeout (e.g. 5s)")
 	c.Flags().Bool("tls-skip-verify", false, "skip TLS certificate verification (mqtts/wss only; insecure)")
-	c.Flags().Bool("set-default", false, "set as the default connection")
+	cli.AddConnFlags(c)
 	return c
 }
 
@@ -175,9 +178,9 @@ type addForm struct {
 }
 
 // promptAddForm fills in missing arguments with a huh form, only on a TTY.
-func promptAddForm() (addForm, error) {
+func promptAddForm(cmd *cobra.Command) (addForm, error) {
 	form := addForm{protocolVersion: ProtocolV3}
-	f := huh.NewForm(huh.NewGroup(
+	if err := cli.RunConnAddForm(cmd, huh.NewGroup(
 		huh.NewInput().
 			Title("URL (mqtt://, mqtts://, ws:// or wss://)").
 			Validate(func(s string) error {
@@ -200,8 +203,7 @@ func promptAddForm() (addForm, error) {
 			EchoMode(huh.EchoModePassword).
 			Value(&form.password),
 		huh.NewConfirm().Title("Read-only?").Value(&form.readonly),
-	))
-	if err := f.Run(); err != nil {
+	)); err != nil {
 		return form, err
 	}
 	return form, nil
@@ -357,27 +359,43 @@ func newConnTestCmd() *cobra.Command {
   muxcat mqtt conn test prod --json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
-			env, err := openForConn(cmd, args[0], "")
+			cfg, err := loadConfig()
 			if err != nil {
 				return err
 			}
-			defer env.close()
-			latency := time.Since(start).Milliseconds()
-			protocol := protocolName(env.inst.protocolVersion())
-			value := map[string]any{
-				"ok": true, "latency_ms": latency,
-				"protocol": protocol, "transport": schemeOf(env.inst),
+			name, conn, err := resolve(cfg, args[0])
+			if err != nil {
+				return err
 			}
-			message := fmt.Sprintf("connection ok (%d ms, MQTT %s over %s)",
-				latency, protocol, schemeOf(env.inst))
-			return cli.RenderResult(cmd, &output.Result{
-				Value:   value,
-				Message: message,
-			}, meta(env.name, start, false))
+			result, err := probeConnection(cmd, cfg, name, conn, start)
+			if err != nil {
+				return err
+			}
+			return cli.RenderResult(cmd, result, meta(name, start, false))
 		},
 	}
 	addClientIDFlag(c)
 	return c
+}
+
+func probeConnection(cmd *cobra.Command, cfg *Config, name string, conn Connection, start time.Time) (*output.Result, error) {
+	env, err := openForConn(cmd, cfg, name, conn)
+	if err != nil {
+		return nil, err
+	}
+	defer env.close()
+	latency := time.Since(start).Milliseconds()
+	protocol := protocolName(env.inst.protocolVersion())
+	value := map[string]any{
+		"ok": true, "latency_ms": latency,
+		"protocol": protocol, "transport": schemeOf(env.inst),
+	}
+	message := fmt.Sprintf("connection ok (%d ms, MQTT %s over %s)",
+		latency, protocol, schemeOf(env.inst))
+	return &output.Result{
+		Value:   value,
+		Message: message,
+	}, nil
 }
 
 func connNotFound(name string) *output.Error {

@@ -82,7 +82,7 @@ func newEsDataServer(t *testing.T) *esDataServer {
 
 func (s *esDataServer) addConn(t *testing.T, name string, extra ...string) {
 	t.Helper()
-	args := append([]string{"es", "conn", "add", name, "--url", s.URL}, extra...)
+	args := append([]string{"es", "conn", "add", name, "--skip-test", "--url", s.URL}, extra...)
 	if out, err := runMuxcat(t, args...); err != nil {
 		t.Fatalf("conn add failed: %v\n%s", err, out)
 	}

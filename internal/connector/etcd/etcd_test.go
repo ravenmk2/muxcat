@@ -47,7 +47,7 @@ func setupEnv(t *testing.T) {
 
 func addConn(t *testing.T, name string, extra ...string) string {
 	t.Helper()
-	args := append([]string{"etcd", "conn", "add", name, "--endpoints", "127.0.0.1:2379"}, extra...)
+	args := append([]string{"etcd", "conn", "add", name, "--skip-test", "--endpoints", "127.0.0.1:2379"}, extra...)
 	out, err := runMuxcat(t, args...)
 	if err != nil {
 		t.Fatalf("conn add %s failed: %v\n%s", name, err, out)

@@ -155,29 +155,24 @@ func (e *cmdEnv) close() {
 // a write operation (currently only "pub"): it is refused on readonly
 // connections before any dialing happens; "" means a read-only command.
 func openForCmd(cmd *cobra.Command, writeOp string) (*cmdEnv, error) {
-	return openForConn(cmd, "", writeOp)
-}
-
-// openForConn is openForCmd with an explicit connection name (conn test
-// takes it as a positional argument).
-func openForConn(cmd *cobra.Command, connName, writeOp string) (*cmdEnv, error) {
 	cfg, err := loadConfig()
 	if err != nil {
 		return nil, err
 	}
-	if connName == "" {
-		connName = cli.FlagString(cmd, "conn")
-	}
-	name, conn, err := resolve(cfg, connName)
+	name, conn, err := resolve(cfg, cli.FlagString(cmd, "conn"))
 	if err != nil {
 		return nil, err
 	}
-	conn.ClientID = clientIDOf(cmd, conn)
 	if writeOp != "" {
 		if err := requireWritable(conn, writeOp); err != nil {
 			return nil, err
 		}
 	}
+	return openForConn(cmd, cfg, name, conn)
+}
+
+func openForConn(cmd *cobra.Command, cfg *Config, name string, conn Connection) (*cmdEnv, error) {
+	conn.ClientID = clientIDOf(cmd, conn)
 	inst, err := cfg.instanceOf(conn)
 	if err != nil {
 		return nil, err

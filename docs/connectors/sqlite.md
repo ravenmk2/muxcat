@@ -28,12 +28,12 @@ SQLite 是 muxcat 的首个 connector，也是后续 connector 设计文档的�
 
 | 命令 | 说明 |
 |---|---|
-| `sqlite conn add <name> --path <file> [--readonly] [--timeout 5s] [--ensure-db] [--set-default]` | 新增连接。非 TTY 缺 `--path` 报 `MISSING_ARGUMENT`；TTY 缺参走 huh 表单补全（路径 + 只读确认）。无默认连接时自动设为默认。`--timeout` 校验为合法 duration 且 > 0，非法报 `CONFIG_INVALID` |
+| `sqlite conn add <name> --path <file> [--readonly] [--timeout 5s] [--ensure-db] [--set-default] [--skip-test]` | 默认通过 `conn test` 后才保存，`--skip-test` 仅跳过连接测试。非 TTY 缺 `--path` 报 `MISSING_ARGUMENT`；TTY 缺参走 huh 表单补全（路径 + 只读确认）。无默认连接时自动设为默认。`--timeout` 校验为合法 duration 且 > 0，非法报 `CONFIG_INVALID` |
 | `sqlite conn ls` | 列出连接（name / path / readonly / default 标记）；instance 引用断裂时 path 显示 `<broken instance: NAME>` |
 | `sqlite conn show <name>` | 连接详情（含 `ensureDb`） |
 | `sqlite conn rm <name> [--yes]` | 删除连接；非 TTY 必须 `--yes`，TTY 弹确认 |
 | `sqlite conn default <name>` | 设为默认连接 |
-| `sqlite conn test <name>` | 打开 + `SELECT 1`，返回延迟（`latency_ms` 与 meta.elapsed_ms） |
+| `sqlite conn test <name>` | 打开并读取 `PRAGMA schema_version`，可识别非 SQLite 文件，返回延迟（`latency_ms` 与 meta.elapsed_ms） |
 | `sqlite query [-c NAME] "SQL" [--limit N] [--stream jsonl\|tsv]` | 执行 SQL |
 | `sqlite tables [-c NAME]` | 列出 `sqlite_master` 中的表与视图（排除 `sqlite_%` 内部对象） |
 | `sqlite schema [-c NAME] [table]` | 无参输出全库 DDL，有参输出单表 DDL；对象不存在报 `QUERY_ERROR` |
@@ -87,6 +87,7 @@ muxcat sqlite query "BEGIN; INSERT INTO tasks(id) VALUES (1); INSERT INTO tasks(
 SQLite 原生行为是打开不存在的文件时静默创建空库，路径打错字就会留下一个意外的新文件。muxcat 默认禁止：
 
 - `conn add`：path 非 `:memory:` 且文件不存在时，未带 `--ensure-db` 报 `CONFIG_INVALID`（hint: "pass --ensure-db to create it on first use"）。
+- 可写连接带 `--ensure-db` 时，默认测试会创建缺失的数据库文件。加上 `--skip-test` 可推迟到第一次打开时创建。跳过测试仍会检查未带 `--ensure-db` 的路径是否存在。
 - 打开时：非 readonly 连接 + `ensureDb` 未设置 + 文件不存在 → `CONNECT_FAILED`，杜绝手改配置或文件被删后的静默重建。
 - readonly 连接靠 `mode=ro` 天然报错，不受此开关影响；`:memory:` 始终豁免。
 

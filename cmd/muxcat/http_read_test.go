@@ -53,7 +53,7 @@ func TestHTTPReadPrecisionAndDiagnostics(t *testing.T) {
 				_, _ = io.WriteString(w, tc.body)
 			}))
 			defer s.Close()
-			localCommand(t, "", append([]string{tc.name, "conn", "add", "local", "--url", s.URL}, tc.conn...)...)
+			localCommand(t, "", append([]string{tc.name, "conn", "add", "local", "--skip-test", "--url", s.URL}, tc.conn...)...)
 			args := append([]string{tc.name}, tc.args...)
 			for _, mode := range []string{"tsv", "json"} {
 				out := localCommand(t, "", append(args, "--output", mode)...)
@@ -93,7 +93,7 @@ func TestRabbitMQExactQueueArgument(t *testing.T) {
 		w.WriteHeader(http.StatusCreated)
 	}))
 	defer srv.Close()
-	localCommand(t, "", "rabbitmq", "conn", "add", "local", "--url", srv.URL)
+	localCommand(t, "", "rabbitmq", "conn", "add", "local", "--skip-test", "--url", srv.URL)
 	localCommand(t, "", "rabbitmq", "queue", "declare", "example", "--args", `{"x-max-length-bytes":9007199254740993}`)
 	if body := <-request; !strings.Contains(body, `"x-max-length-bytes":9007199254740993`) {
 		t.Fatal(body)

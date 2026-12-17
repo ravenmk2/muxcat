@@ -38,7 +38,7 @@ func TestInspectAndRotate(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "rotated")
 	t.Setenv("MUXCAT_HOME", home)
 	localCommand(t, "", "config", "key", "init", "--source=file")
-	localCommand(t, "", "redis", "conn", "add", "cache", "--host", "127.0.0.1", "--password", "s3cret")
+	localCommand(t, "", "redis", "conn", "add", "cache", "--skip-test", "--host", "127.0.0.1", "--password", "s3cret")
 	localCommand(t, "", "sqlite", "conn", "add", "demo", "--path", ":memory:")
 	localCommand(t, "", "config", "set", "custom_counter", "9007199254740993")
 	for _, mode := range []string{"plain", "table", "tsv", "json"} {

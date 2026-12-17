@@ -432,7 +432,7 @@ func (s *emqxServer) loginCount() int {
 
 func (s *emqxServer) addConn(t *testing.T, name string, extra ...string) {
 	t.Helper()
-	args := append([]string{"emqx", "conn", "add", name, "--url", s.URL}, extra...)
+	args := append([]string{"emqx", "conn", "add", name, "--skip-test", "--url", s.URL}, extra...)
 	if out, err := runMuxcat(t, args...); err != nil {
 		t.Fatalf("conn add %s failed: %v\n%s", name, err, out)
 	}

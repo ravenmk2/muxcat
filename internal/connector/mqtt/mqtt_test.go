@@ -93,7 +93,7 @@ func setupEnv(t *testing.T) {
 // stderr, which must not pollute JSON assertions).
 func addTestConn(t *testing.T, args ...string) {
 	t.Helper()
-	if _, _, err := runMuxcatSE(t, args...); err != nil {
+	if _, _, err := runMuxcatSE(t, append(args, "--skip-test")...); err != nil {
 		t.Fatalf("%v failed: %v", args, err)
 	}
 }
@@ -193,7 +193,7 @@ func TestConnAddSerializesEncryptedPassword(t *testing.T) {
 
 func TestConnAddProtocolVersion5(t *testing.T) {
 	setupEnv(t)
-	runJSON(t, "mqtt", "conn", "add", "v5",
+	runJSON(t, "mqtt", "conn", "add", "v5", "--skip-test",
 		"--url", "mqtt://127.0.0.1:1883", "--protocol-version", "5",
 		"--set-default")
 	cfg, err := loadConfig()
@@ -207,23 +207,23 @@ func TestConnAddProtocolVersion5(t *testing.T) {
 
 func TestConnAddNormalizesSchemeAlias(t *testing.T) {
 	setupEnv(t)
-	runJSON(t, "mqtt", "conn", "add", "a", "--url", "tcp://h:1883", "--set-default")
-	runJSON(t, "mqtt", "conn", "add", "b", "--url", "tls://h:8883")
+	runJSON(t, "mqtt", "conn", "add", "a", "--skip-test", "--url", "tcp://example.com:1883", "--set-default")
+	runJSON(t, "mqtt", "conn", "add", "b", "--skip-test", "--url", "tls://example.com:8883")
 	cfg, err := loadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cfg.Instances["a"].URL; got != "mqtt://h:1883" {
+	if got := cfg.Instances["a"].URL; got != "mqtt://example.com:1883" {
 		t.Errorf("tcp:// should normalize to mqtt://, got %q", got)
 	}
-	if got := cfg.Instances["b"].URL; got != "mqtts://h:8883" {
+	if got := cfg.Instances["b"].URL; got != "mqtts://example.com:8883" {
 		t.Errorf("tls:// should normalize to mqtts://, got %q", got)
 	}
 }
 
 func TestConnAddPasswordFlagWarns(t *testing.T) {
 	setupEnv(t)
-	_, stderr, err := runMuxcatSE(t, "mqtt", "conn", "add", "local",
+	_, stderr, err := runMuxcatSE(t, "mqtt", "conn", "add", "local", "--skip-test",
 		"--url", "mqtt://127.0.0.1:1883", "--password", testPassword)
 	if err != nil {
 		t.Fatal(err)
@@ -332,8 +332,8 @@ func TestConnAddValidation(t *testing.T) {
 
 func TestConnRmAndDefault(t *testing.T) {
 	setupEnv(t)
-	runJSON(t, "mqtt", "conn", "add", "a", "--url", "mqtt://h1:1883", "--set-default")
-	runJSON(t, "mqtt", "conn", "add", "b", "--url", "mqtt://h2:1883")
+	runJSON(t, "mqtt", "conn", "add", "a", "--skip-test", "--url", "mqtt://a.example.com:1883", "--set-default")
+	runJSON(t, "mqtt", "conn", "add", "b", "--skip-test", "--url", "mqtt://b.example.com:1883")
 	runJSON(t, "mqtt", "conn", "default", "b")
 	cfg, err := loadConfig()
 	if err != nil {
@@ -476,7 +476,7 @@ func TestReadonlyViolationBeforeDial(t *testing.T) {
 	setupEnv(t)
 	// The instance is unreachable; a readonly refusal must fire before any
 	// dialing, so the outcome is READONLY_VIOLATION, not CONNECT_FAILED.
-	runJSON(t, "mqtt", "conn", "add", "ro",
+	runJSON(t, "mqtt", "conn", "add", "ro", "--skip-test",
 		"--url", "mqtt://127.0.0.1:1", "--readonly", "--set-default")
 	_, err := runMuxcat(t, "mqtt", "pub", "test/topic", "--payload", "hi")
 	if err == nil {
@@ -532,7 +532,7 @@ func TestSchemaValidate(t *testing.T) {
 
 func TestConfigValidateCommand(t *testing.T) {
 	setupEnv(t)
-	runJSON(t, "mqtt", "conn", "add", "local",
+	runJSON(t, "mqtt", "conn", "add", "local", "--skip-test",
 		"--url", "mqtt://127.0.0.1:1883", "--set-default")
 	env := runJSON(t, "config", "validate")
 	data, _ := env["data"].(map[string]any)
@@ -620,7 +620,7 @@ func pubSubLoop(t *testing.T, connName string) {
 func TestPubSubLoopV3(t *testing.T) {
 	setupEnv(t)
 	addr := startBroker(t)
-	addTestConn(t, "mqtt", "conn", "add", "v3",
+	runJSON(t, "mqtt", "conn", "add", "v3",
 		"--url", "mqtt://"+addr, "--set-default")
 	pubSubLoop(t, "v3")
 }
@@ -628,7 +628,7 @@ func TestPubSubLoopV3(t *testing.T) {
 func TestPubSubLoopV5(t *testing.T) {
 	setupEnv(t)
 	addr := startBroker(t)
-	addTestConn(t, "mqtt", "conn", "add", "v5",
+	runJSON(t, "mqtt", "conn", "add", "v5",
 		"--url", "mqtt://"+addr, "--protocol-version", "5", "--set-default")
 	pubSubLoop(t, "v5")
 }

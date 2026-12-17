@@ -47,11 +47,11 @@ connection is used when -c/--conn is not passed.`,
 func newConnAddCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "add <name>",
-		Short: "Add a connection (creates an instance of the same name)",
+		Short: "Test and save a connection and its same-named instance",
 		Args:  cli.ExactArgs(1, "<name>", "name"),
 		Example: `  muxcat mongodb conn add local --host 127.0.0.1 --set-default
   muxcat mongodb conn add prod --host db.example.com --username app --password s3cret --auth-source admin --database shop --tls --set-default
-  muxcat mongodb conn add rs --uri "mongodb://app:s3cret@db.example.com:27018/shop?replicaSet=rs0&tls=true"`,
+  muxcat mongodb conn add rs --uri "mongodb://app:s3cret@db.example.com:27018/shop?replicaSet=rs0&tls=true" --skip-test`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			name := args[0]
@@ -105,7 +105,7 @@ func newConnAddCmd() *cobra.Command {
 						"missing required flag --host (usage: muxcat mongodb conn add <name> --host <host>)",
 						"--host is required in non-interactive environments")
 				}
-				form, err := promptAddForm()
+				form, err := promptAddForm(cmd)
 				if err != nil {
 					return err
 				}
@@ -185,7 +185,10 @@ func newConnAddCmd() *cobra.Command {
 				Readonly:   readonly,
 				Timeout:    timeout,
 			}
-			if _, err := store.Add(name, inst, conn, cli.FlagBool(cmd, "set-default")); err != nil {
+			if _, err := cli.AddConnection(cmd, store, name, inst, conn, func() (*output.Result, error) {
+				candidate := &Config{Instances: map[string]Instance{name: inst}}
+				return probeConnection(cmd, candidate, name, conn, start)
+			}); err != nil {
 				return err
 			}
 			return cli.RenderResult(cmd, &output.Result{
@@ -202,7 +205,7 @@ func newConnAddCmd() *cobra.Command {
 	c.Flags().Bool("tls", false, "require a TLS encrypted connection")
 	c.Flags().Bool("readonly", false, "mark the connection read-only (write commands will refuse it)")
 	c.Flags().String("timeout", "", "command timeout for this connection, overrides the global --timeout (e.g. 5s)")
-	c.Flags().Bool("set-default", false, "set as the default connection")
+	cli.AddConnFlags(c)
 	c.Flags().String("uri", "", "mongodb:// URI supplying defaults (explicit flags override it)")
 	return c
 }
@@ -220,10 +223,10 @@ type addForm struct {
 }
 
 // promptAddForm fills in missing arguments with a huh form, only on a TTY.
-func promptAddForm() (addForm, error) {
+func promptAddForm(cmd *cobra.Command) (addForm, error) {
 	var form addForm
 	portStr := fmt.Sprint(defaultPort)
-	f := huh.NewForm(huh.NewGroup(
+	if err := cli.RunConnAddForm(cmd, huh.NewGroup(
 		huh.NewInput().
 			Title("Host").
 			Validate(func(s string) error {
@@ -246,8 +249,7 @@ func promptAddForm() (addForm, error) {
 		huh.NewInput().Title("Database (optional)").Value(&form.database),
 		huh.NewConfirm().Title("TLS?").Value(&form.tls),
 		huh.NewConfirm().Title("Read-only?").Value(&form.readonly),
-	))
-	if err := f.Run(); err != nil {
+	)); err != nil {
 		return form, err
 	}
 	form.port, _ = strconv.Atoi(portStr)
@@ -414,45 +416,53 @@ func newConnTestCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
+			result, err := probeConnection(cmd, cfg, name, conn, start)
 			if err != nil {
 				return err
 			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
-			defer cancel()
-			client, err := connect(ctx, cfg, conn)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Disconnect(context.Background()) }()
-			var buildInfo bson.M
-			if err := client.Database("admin").RunCommand(ctx, bson.D{{Key: "buildInfo", Value: 1}}).Decode(&buildInfo); err != nil {
-				return classifyErr(err, "connection test failed")
-			}
-			var hello bson.M
-			if err := client.Database("admin").RunCommand(ctx, bson.D{{Key: "hello", Value: 1}}).Decode(&hello); err != nil {
-				return classifyErr(err, "connection test failed")
-			}
-			version, _ := buildInfo["version"].(string)
-			topology := "standalone"
-			if msg, _ := hello["msg"].(string); msg == "isdbgrid" {
-				topology = "sharded"
-			} else if setName, _ := hello["setName"].(string); setName != "" {
-				topology = "replicaset"
-			}
-			latency := time.Since(start).Milliseconds()
-			return cli.RenderResult(cmd, &output.Result{
-				Value: map[string]any{
-					"ok":             true,
-					"latency_ms":     latency,
-					"version":        version,
-					"topology":       topology,
-					"maxWireVersion": hello["maxWireVersion"],
-				},
-				Message: fmt.Sprintf("connection ok (%d ms, mongodb %s, %s)", latency, version, topology),
-			}, meta(name, start, false))
+			return cli.RenderResult(cmd, result, meta(name, start, false))
 		},
 	}
+}
+
+func probeConnection(cmd *cobra.Command, cfg *Config, name string, conn Connection, start time.Time) (*output.Result, error) {
+	timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+	defer cancel()
+	client, err := connect(ctx, cfg, conn)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = client.Disconnect(context.Background()) }()
+	var buildInfo bson.M
+	if err := client.Database("admin").RunCommand(ctx, bson.D{{Key: "buildInfo", Value: 1}}).Decode(&buildInfo); err != nil {
+		return nil, classifyErr(err, "connection test failed")
+	}
+	var hello bson.M
+	if err := client.Database("admin").RunCommand(ctx, bson.D{{Key: "hello", Value: 1}}).Decode(&hello); err != nil {
+		return nil, classifyErr(err, "connection test failed")
+	}
+	version, _ := buildInfo["version"].(string)
+	topology := "standalone"
+	if msg, _ := hello["msg"].(string); msg == "isdbgrid" {
+		topology = "sharded"
+	} else if setName, _ := hello["setName"].(string); setName != "" {
+		topology = "replicaset"
+	}
+	latency := time.Since(start).Milliseconds()
+	return &output.Result{
+		Value: map[string]any{
+			"ok":             true,
+			"latency_ms":     latency,
+			"version":        version,
+			"topology":       topology,
+			"maxWireVersion": hello["maxWireVersion"],
+		},
+		Message: fmt.Sprintf("connection ok (%d ms, mongodb %s, %s)", latency, version, topology),
+	}, nil
 }
 
 func connNotFound(name string) *output.Error {

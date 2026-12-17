@@ -44,11 +44,11 @@ used when -c/--conn is not passed.`,
 func newConnAddCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "add <name>",
-		Short: "Add a connection (creates an instance of the same name)",
+		Short: "Test and save a connection and its same-named instance",
 		Args:  cli.ExactArgs(1, "<name>", "name"),
 		Example: `  muxcat amqp conn add local --url amqp://127.0.0.1:5672 --username admin --set-default
-  muxcat amqp conn add prod --url amqps://broker.internal:5671 --protocol 1.0 --username deploy --password s3cr3t --vhost /prod --set-default
-  muxcat amqp conn add legacy --url amqp://10.0.0.8:5672 --protocol 0.9.1 --username guest --readonly`,
+  muxcat amqp conn add prod --url amqps://broker.example.com:5671 --protocol 1.0 --username deploy --password s3cret --vhost /prod --set-default
+  muxcat amqp conn add legacy --url amqp://10.0.0.8:5672 --protocol 0.9.1 --username guest --readonly --skip-test`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			name := args[0]
@@ -68,7 +68,7 @@ func newConnAddCmd() *cobra.Command {
 						"missing required flag --url (usage: muxcat amqp conn add <name> --url <url>)",
 						"--url is required in non-interactive environments")
 				}
-				form, err := promptAddForm()
+				form, err := promptAddForm(cmd)
 				if err != nil {
 					return err
 				}
@@ -139,7 +139,10 @@ func newConnAddCmd() *cobra.Command {
 				Timeout:       timeout,
 				TLSSkipVerify: tlsSkipVerify,
 			}
-			if _, err := store.Add(name, inst, conn, cli.FlagBool(cmd, "set-default")); err != nil {
+			if _, err := cli.AddConnection(cmd, store, name, inst, conn, func() (*output.Result, error) {
+				candidate := &Config{Instances: map[string]Instance{name: inst}}
+				return probeConnection(cmd, candidate, name, conn, start)
+			}); err != nil {
 				return err
 			}
 			return cli.RenderResult(cmd, &output.Result{
@@ -155,7 +158,7 @@ func newConnAddCmd() *cobra.Command {
 	c.Flags().Bool("readonly", false, "allow read operations only")
 	c.Flags().String("timeout", "", "command timeout for this connection, overrides the global --timeout (e.g. 5s)")
 	c.Flags().Bool("tls-skip-verify", false, "skip TLS certificate verification (amqps only; insecure)")
-	c.Flags().Bool("set-default", false, "set as the default connection")
+	cli.AddConnFlags(c)
 	return c
 }
 
@@ -170,9 +173,9 @@ type addForm struct {
 }
 
 // promptAddForm fills in missing arguments with a huh form, only on a TTY.
-func promptAddForm() (addForm, error) {
+func promptAddForm(cmd *cobra.Command) (addForm, error) {
 	form := addForm{protocol: Protocol10, vhost: "/"}
-	f := huh.NewForm(huh.NewGroup(
+	if err := cli.RunConnAddForm(cmd, huh.NewGroup(
 		huh.NewInput().
 			Title("URL (amqp:// or amqps://)").
 			Validate(func(s string) error {
@@ -196,8 +199,7 @@ func promptAddForm() (addForm, error) {
 			Value(&form.password),
 		huh.NewInput().Title(`Vhost (default "/")`).Value(&form.vhost),
 		huh.NewConfirm().Title("Read-only?").Value(&form.readonly),
-	))
-	if err := f.Run(); err != nil {
+	)); err != nil {
 		return form, err
 	}
 	return form, nil
@@ -361,28 +363,44 @@ func newConnTestCmd() *cobra.Command {
   muxcat amqp conn test prod --vhost /prod --json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
-			env, err := openForConn(cmd, args[0], "")
+			cfg, err := loadConfig()
 			if err != nil {
 				return err
 			}
-			defer env.close()
-			product, version := env.session.ServerInfo()
-			latency := time.Since(start).Milliseconds()
-			value := map[string]any{
-				"ok": true, "latency_ms": latency,
-				"product": product, "version": version,
-				"protocol": env.inst.protocol(), "vhost": env.vhost,
+			name, conn, err := resolve(cfg, args[0])
+			if err != nil {
+				return err
 			}
-			message := fmt.Sprintf("connection ok (%d ms, %s %s, protocol %s, vhost %s)",
-				latency, product, version, env.inst.protocol(), env.vhost)
-			return cli.RenderResult(cmd, &output.Result{
-				Value:   value,
-				Message: message,
-			}, meta(env.name, start, false))
+			result, err := probeConnection(cmd, cfg, name, conn, start)
+			if err != nil {
+				return err
+			}
+			return cli.RenderResult(cmd, result, meta(name, start, false))
 		},
 	}
 	addVhostFlag(c)
 	return c
+}
+
+func probeConnection(cmd *cobra.Command, cfg *Config, name string, conn Connection, start time.Time) (*output.Result, error) {
+	env, err := openForConn(cmd, cfg, name, conn)
+	if err != nil {
+		return nil, err
+	}
+	defer env.close()
+	product, version := env.session.ServerInfo()
+	latency := time.Since(start).Milliseconds()
+	value := map[string]any{
+		"ok": true, "latency_ms": latency,
+		"product": product, "version": version,
+		"protocol": env.inst.protocol(), "vhost": env.vhost,
+	}
+	message := fmt.Sprintf("connection ok (%d ms, %s %s, protocol %s, vhost %s)",
+		latency, product, version, env.inst.protocol(), env.vhost)
+	return &output.Result{
+		Value:   value,
+		Message: message,
+	}, nil
 }
 
 func connNotFound(name string) *output.Error {

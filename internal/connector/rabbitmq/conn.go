@@ -44,11 +44,11 @@ AMQP client connections of the broker, see the connection group.)`,
 func newConnAddCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "add <name>",
-		Short: "Add a connection (creates an instance of the same name)",
+		Short: "Test and save a connection and its same-named instance",
 		Args:  cli.ExactArgs(1, "<name>", "name"),
 		Example: `  muxcat rabbitmq conn add local --url http://127.0.0.1:15672 --username guest --set-default
-  muxcat rabbitmq conn add prod --url https://rabbitmq.internal --username deploy --password s3cr3t --timeout 30s --set-default
-  muxcat rabbitmq conn add ro --url http://127.0.0.1:15672 --username reader --readonly`,
+  muxcat rabbitmq conn add prod --url https://rabbitmq.example.com --username deploy --password s3cret --timeout 30s --set-default
+  muxcat rabbitmq conn add ro --url http://127.0.0.1:15672 --username reader --readonly --skip-test`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			name := args[0]
@@ -66,7 +66,7 @@ func newConnAddCmd() *cobra.Command {
 						"missing required flag --url (usage: muxcat rabbitmq conn add <name> --url <url>)",
 						"--url is required in non-interactive environments")
 				}
-				form, err := promptAddForm()
+				form, err := promptAddForm(cmd)
 				if err != nil {
 					return err
 				}
@@ -120,7 +120,10 @@ func newConnAddCmd() *cobra.Command {
 				Readonly: readonly,
 				Timeout:  timeout,
 			}
-			if _, err := store.Add(name, inst, conn, cli.FlagBool(cmd, "set-default")); err != nil {
+			if _, err := cli.AddConnection(cmd, store, name, inst, conn, func() (*output.Result, error) {
+				candidate := &Config{Instances: map[string]Instance{name: inst}}
+				return probeConnection(cmd, candidate, name, conn, start)
+			}); err != nil {
 				return err
 			}
 			return cli.RenderResult(cmd, &output.Result{
@@ -133,7 +136,7 @@ func newConnAddCmd() *cobra.Command {
 	c.Flags().String("password", "", "password (plaintext flag; stored encrypted)")
 	c.Flags().Bool("readonly", false, "allow read requests only")
 	c.Flags().String("timeout", "", "command timeout for this connection, overrides the global --timeout (e.g. 5s)")
-	c.Flags().Bool("set-default", false, "set as the default connection")
+	cli.AddConnFlags(c)
 	return c
 }
 
@@ -146,9 +149,9 @@ type addForm struct {
 }
 
 // promptAddForm fills in missing arguments with a huh form, only on a TTY.
-func promptAddForm() (addForm, error) {
+func promptAddForm(cmd *cobra.Command) (addForm, error) {
 	var form addForm
-	f := huh.NewForm(huh.NewGroup(
+	if err := cli.RunConnAddForm(cmd, huh.NewGroup(
 		huh.NewInput().
 			Title("URL").
 			Validate(func(s string) error {
@@ -164,8 +167,7 @@ func promptAddForm() (addForm, error) {
 			EchoMode(huh.EchoModePassword).
 			Value(&form.password),
 		huh.NewConfirm().Title("Read-only?").Value(&form.readonly),
-	))
-	if err := f.Run(); err != nil {
+	)); err != nil {
 		return form, err
 	}
 	return form, nil
@@ -325,54 +327,62 @@ func newConnTestCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
+			result, err := probeConnection(cmd, cfg, name, conn, start)
 			if err != nil {
 				return err
 			}
-			cl, err := newClient(cfg, conn, timeout)
-			if err != nil {
-				return err
-			}
-			cl.read.Connection, cl.read.Stderr = name, cmd.ErrOrStderr()
-			// Auth check: whoami reports the identity the credential maps
-			// to, which is the surest way to confirm it works.
-			user := conn.Username
-			if r, err := cl.do(cmd.Context(), "GET", "/api/whoami", nil); err != nil {
-				return err
-			} else if v, derr := decodeBody(r.body); derr == nil {
-				if m, ok := v.(map[string]any); ok {
-					if n := str(m["name"]); n != "" {
-						user = n
-					}
-				}
-			}
-			// Version probe: /api/overview carries rabbitmq_version and
-			// product_name on every supported release (3.8 through 4.x).
-			version, product := "", ""
-			if r, verr := cl.do(cmd.Context(), "GET", "/api/overview", nil); verr == nil {
-				if v, derr := decodeBody(r.body); derr == nil {
-					if m, ok := v.(map[string]any); ok {
-						version = str(m["rabbitmq_version"])
-						product = str(m["product_name"])
-					}
-				}
-			}
-			latency := time.Since(start).Milliseconds()
-			value := map[string]any{
-				"ok": true, "user": user, "latency_ms": latency,
-				"version": version, "product": product,
-			}
-			message := fmt.Sprintf("connection ok (%d ms, user %s, rabbitmq %s)", latency, user, version)
-			if version == "" {
-				value["note"] = "version unavailable"
-				message = fmt.Sprintf("connection ok (%d ms, user %s, version unavailable)", latency, user)
-			}
-			return cli.RenderResult(cmd, &output.Result{
-				Value:   value,
-				Message: message,
-			}, meta(name, start, false))
+			return cli.RenderResult(cmd, result, meta(name, start, false))
 		},
 	}
+}
+
+func probeConnection(cmd *cobra.Command, cfg *Config, name string, conn Connection, start time.Time) (*output.Result, error) {
+	timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
+	if err != nil {
+		return nil, err
+	}
+	cl, err := newClient(cfg, conn, timeout)
+	if err != nil {
+		return nil, err
+	}
+	cl.read.Connection, cl.read.Stderr = name, cmd.ErrOrStderr()
+	// Auth check: whoami reports the identity the credential maps
+	// to, which is the surest way to confirm it works.
+	user := conn.Username
+	if r, err := cl.do(cmd.Context(), "GET", "/api/whoami", nil); err != nil {
+		return nil, err
+	} else if v, derr := decodeBody(r.body); derr == nil {
+		if m, ok := v.(map[string]any); ok {
+			if n := str(m["name"]); n != "" {
+				user = n
+			}
+		}
+	}
+	// Version probe: /api/overview carries rabbitmq_version and
+	// product_name on every supported release (3.8 through 4.x).
+	version, product := "", ""
+	if r, verr := cl.do(cmd.Context(), "GET", "/api/overview", nil); verr == nil {
+		if v, derr := decodeBody(r.body); derr == nil {
+			if m, ok := v.(map[string]any); ok {
+				version = str(m["rabbitmq_version"])
+				product = str(m["product_name"])
+			}
+		}
+	}
+	latency := time.Since(start).Milliseconds()
+	value := map[string]any{
+		"ok": true, "user": user, "latency_ms": latency,
+		"version": version, "product": product,
+	}
+	message := fmt.Sprintf("connection ok (%d ms, user %s, rabbitmq %s)", latency, user, version)
+	if version == "" {
+		value["note"] = "version unavailable"
+		message = fmt.Sprintf("connection ok (%d ms, user %s, version unavailable)", latency, user)
+	}
+	return &output.Result{
+		Value:   value,
+		Message: message,
+	}, nil
 }
 
 func connNotFound(name string) *output.Error {

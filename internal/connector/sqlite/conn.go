@@ -42,12 +42,13 @@ passed.`,
 func newConnAddCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "add <name>",
-		Short: "Add a connection (creates an instance of the same name)",
-		Long: `Add a connection and a same-named database instance. Choose a different
-name if another connection still references that instance.`,
+		Short: "Test and save a connection and its same-named instance",
+		Long: `Test the database before saving the connection and same-named instance.
+With --ensure-db the test can create a missing file. Use --skip-test to
+defer opening it. Choose a different name if the instance is still in use.`,
 		Args: cli.ExactArgs(1, "<name>", "name"),
 		Example: `  muxcat sqlite conn add local --path ./app.db --ensure-db --set-default
-  muxcat sqlite conn add shared --path ~/data/team.db --timeout 10s
+  muxcat sqlite conn add shared --path ~/data/team.db --timeout 10s --ensure-db --skip-test
   muxcat sqlite conn add ro --path ./app.db --readonly`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
@@ -64,7 +65,7 @@ name if another connection still references that instance.`,
 						"missing required flag --path (usage: muxcat sqlite conn add <name> --path <file>)",
 						"--path is required in non-interactive environments")
 				}
-				p, ro, err := promptAddForm()
+				p, ro, err := promptAddForm(cmd)
 				if err != nil {
 					return err
 				}
@@ -93,7 +94,10 @@ name if another connection still references that instance.`,
 
 			inst := Instance{Path: path, EnsureDb: ensureDb}
 			conn := Connection{Instance: name, Readonly: readonly, Timeout: timeout}
-			if _, err := store.Add(name, inst, conn, cli.FlagBool(cmd, "set-default")); err != nil {
+			if _, err := cli.AddConnection(cmd, store, name, inst, conn, func() (*output.Result, error) {
+				candidate := &Config{Instances: map[string]Instance{name: inst}}
+				return probeConnection(cmd, candidate, name, conn, start)
+			}); err != nil {
 				return err
 			}
 			return cli.RenderResult(cmd, &output.Result{
@@ -104,14 +108,14 @@ name if another connection still references that instance.`,
 	c.Flags().String("path", "", "database file path (supports ~ expansion)")
 	c.Flags().Bool("readonly", false, "open read-only (mode=ro)")
 	c.Flags().String("timeout", "", "command timeout for this connection, overrides the global --timeout (e.g. 5s)")
-	c.Flags().Bool("ensure-db", false, "create the database file on first use if it does not exist")
-	c.Flags().Bool("set-default", false, "set as the default connection")
+	c.Flags().Bool("ensure-db", false, "allow the connection test or first use to create a missing database file")
+	cli.AddConnFlags(c)
 	return c
 }
 
 // promptAddForm fills in missing arguments with a huh form, only on a TTY.
-func promptAddForm() (path string, readonly bool, err error) {
-	form := huh.NewForm(huh.NewGroup(
+func promptAddForm(cmd *cobra.Command) (path string, readonly bool, err error) {
+	err = cli.RunConnAddForm(cmd, huh.NewGroup(
 		huh.NewInput().
 			Title("Database file path").
 			Validate(func(s string) error {
@@ -125,7 +129,6 @@ func promptAddForm() (path string, readonly bool, err error) {
 			Title("Read-only mode?").
 			Value(&readonly),
 	))
-	err = form.Run()
 	return path, readonly, err
 }
 
@@ -269,7 +272,7 @@ func newConnDefaultCmd() *cobra.Command {
 func newConnTestCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "test <name>",
-		Short: "Test a connection (open + SELECT 1) and report latency",
+		Short: "Test a connection by reading the database schema version",
 		Args:  cli.ExactArgs(1, "<name>", "name"),
 		Example: `  muxcat sqlite conn test local
   muxcat sqlite conn test ro --json`,
@@ -283,28 +286,37 @@ func newConnTestCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
+			result, err := probeConnection(cmd, cfg, name, conn, start)
 			if err != nil {
 				return err
 			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
-			defer cancel()
-			db, _, err := openDB(ctx, cfg, conn)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = db.Close() }()
-			var one int
-			if err := db.QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil {
-				return classifyErr(err, "connection test failed")
-			}
-			latency := time.Since(start).Milliseconds()
-			return cli.RenderResult(cmd, &output.Result{
-				Value:   map[string]any{"ok": true, "latency_ms": latency},
-				Message: fmt.Sprintf("connection ok (%d ms)", latency),
-			}, meta(name, start, false))
+			return cli.RenderResult(cmd, result, meta(name, start, false))
 		},
 	}
+}
+
+func probeConnection(cmd *cobra.Command, cfg *Config, name string, conn Connection, start time.Time) (*output.Result, error) {
+	timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+	defer cancel()
+	db, _, err := openDB(ctx, cfg, conn)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = db.Close() }()
+	// A constant SELECT can succeed without reading an invalid database file.
+	var version int
+	if err := db.QueryRowContext(ctx, "PRAGMA schema_version").Scan(&version); err != nil {
+		return nil, classifyErr(err, "connection test failed")
+	}
+	latency := time.Since(start).Milliseconds()
+	return &output.Result{
+		Value:   map[string]any{"ok": true, "latency_ms": latency},
+		Message: fmt.Sprintf("connection ok (%d ms)", latency),
+	}, nil
 }
 
 func connNotFound(name string) *output.Error {

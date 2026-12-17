@@ -60,7 +60,7 @@ JSON 响应中的大整数保留精度，包括命名空间的配额与配置数
 
 | 命令 | 说明 |
 |---|---|
-| `nacos conn add <name> --url <u> [--username u] [--password p] [--namespace ns] [--version auto\|2\|3] [--readonly] [--timeout 30s] [--set-default]` | 新增连接。非 TTY 缺 `--url` 报 `MISSING_ARGUMENT`；TTY 缺参走 huh 表单补全。`--password` 为明文凭据参数，使用时 stderr 警告。无默认连接时自动设为默认 |
+| `nacos conn add <name> --url <u> [--username u] [--password p] [--namespace ns] [--version auto\|2\|3] [--readonly] [--timeout 30s] [--set-default] [--skip-test]` | 默认通过 `conn test` 后才保存，`--skip-test` 仅跳过连接测试。非 TTY 缺 `--url` 报 `MISSING_ARGUMENT`；TTY 缺参走 huh 表单补全。`--password` 为明文凭据参数，使用时 stderr 警告。无默认连接时自动设为默认 |
 | `nacos conn set-passwd <name> [--password-stdin]` | 更新本地保存的连接密码，不修改服务端账号，默认掩码输入 |
 | `nacos conn ls` | 列出连接（name / url / username / namespace / readonly / default 标记） |
 | `nacos conn show <name>` | 连接详情；password 不回显（Value map 无 password 字段） |

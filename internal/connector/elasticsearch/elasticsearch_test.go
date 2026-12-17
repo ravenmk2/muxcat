@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
@@ -170,7 +171,7 @@ func newEsServer(t *testing.T) *esServer {
 // addConn registers a connection pointing at the test server.
 func (s *esServer) addConn(t *testing.T, name string, extra ...string) {
 	t.Helper()
-	args := append([]string{"es", "conn", "add", name, "--url", s.URL}, extra...)
+	args := append([]string{"es", "conn", "add", name, "--skip-test", "--url", s.URL}, extra...)
 	if out, err := runMuxcat(t, args...); err != nil {
 		t.Fatalf("conn add failed: %v\n%s", err, out)
 	}
@@ -226,6 +227,59 @@ func TestNormalizeURL(t *testing.T) {
 	}
 	if _, err := normalizeURL("http://elastic:s3cret@127.0.0.1:9200"); err == nil {
 		t.Fatal("userinfo url accepted")
+	}
+}
+
+func TestConnAddProbesBeforeSave(t *testing.T) {
+	setupEnv(t)
+	path := filepath.Join(os.Getenv("MUXCAT_HOME"), FileName)
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if data, _ := os.ReadFile(path); bytes.Contains(data, []byte("candidate")) {
+			t.Error("candidate was persisted before the probe finished")
+		}
+		user, password, ok := r.BasicAuth()
+		if !ok || user != "guest" || password != testPassword {
+			http.Error(w, "topsecret", http.StatusUnauthorized)
+			return
+		}
+		writeJSON(w, rootInfo)
+	}))
+	defer server.Close()
+
+	runJSON(t, "es", "conn", "add", "old", "--url", server.URL, "--skip-test")
+	if calls.Load() != 0 {
+		t.Fatal("--skip-test contacted the server")
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"es", "conn", "add", "candidate", "--url", server.URL, "--set-default",
+		"--username", "guest", "--json", "--password"}
+	stdout, stderr, err := runMuxcatSE(t, append(args, "topsecret")...)
+	if err == nil || output.ToError(err).Code != output.CodeAuthFailed || calls.Load() != 1 {
+		t.Fatal("expected one failed authentication attempt")
+	}
+	if stdout != "" || strings.Contains(stderr+err.Error()+output.ToError(err).Hint, "topsecret") {
+		t.Fatal("unexpected success output or leaked credential")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("failed add changed the config or default")
+	}
+	stdout, stderr, err = runMuxcatSE(t, append(args, testPassword)...)
+	var env output.Envelope
+	if err != nil || json.Unmarshal([]byte(stdout), &env) != nil || !env.OK || env.Meta.Connection != "candidate" || calls.Load() != 2 {
+		t.Fatal("expected one probe and one add envelope")
+	}
+	if strings.Contains(stdout+stderr, testPassword) || strings.Contains(stdout, "latency_ms") {
+		t.Fatal("add emitted credentials or probe output")
+	}
+	cfg, err := loadConfig()
+	if err != nil || cfg.DefaultConnection != "candidate" || !strings.HasPrefix(cfg.Connections["candidate"].Password, "enc:v1:") {
+		t.Fatal("successful add did not save the encrypted default connection")
 	}
 }
 

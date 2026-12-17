@@ -430,10 +430,24 @@ func shrinkPollIntervals(t *testing.T) {
 
 func (s *jkServer) addConn(t *testing.T, name string, extra ...string) {
 	t.Helper()
-	args := append([]string{"jk", "conn", "add", name, "--url", s.URL, "--username", "admin"}, extra...)
+	args := append([]string{"jk", "conn", "add", name, "--skip-test", "--url", s.URL, "--username", "admin"}, extra...)
 	if out, err := runMuxcat(t, args...); err != nil {
 		t.Fatalf("conn add %s failed: %v\n%s", name, err, out)
 	}
+}
+
+func TestConnAddRejectsAnonymousToken(t *testing.T) {
+	setupEnv(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"authenticated":false,"fullName":"anonymous"}`))
+	}))
+	defer server.Close()
+	out, err := runMuxcat(t, "jk", "conn", "add", "local", "--url", server.URL, "--username", "guest", "--token", "s3cret")
+	if err == nil || output.ToError(err).Code != output.CodeAuthFailed || strings.Contains(out+err.Error(), "s3cret") {
+		t.Fatal("expected a safe authentication error")
+	}
+	// Anonymous access is still valid when no token was provided.
+	runJSON(t, "jk", "conn", "add", "local", "--url", server.URL)
 }
 
 func TestConnLifecycle(t *testing.T) {
@@ -813,7 +827,7 @@ func TestConnectFailedAndTimeout(t *testing.T) {
 	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	deadURL := dead.URL
 	dead.Close()
-	if out, err := runMuxcat(t, "jk", "conn", "add", "dead", "--url", deadURL); err != nil {
+	if out, err := runMuxcat(t, "jk", "conn", "add", "dead", "--skip-test", "--url", deadURL); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	_, err := runMuxcat(t, "jk", "-c", "dead", "job", "ls")
@@ -831,7 +845,7 @@ func TestConnectFailedAndTimeout(t *testing.T) {
 		_, _ = w.Write([]byte(`{"jobs":[]}`))
 	}))
 	defer slow.Close()
-	if _, err := runMuxcat(t, "jk", "conn", "add", "slow", "--url", slow.URL, "--timeout", "50ms"); err != nil {
+	if _, err := runMuxcat(t, "jk", "conn", "add", "slow", "--skip-test", "--url", slow.URL, "--timeout", "50ms"); err != nil {
 		t.Fatal(err)
 	}
 	_, err = runMuxcat(t, "jk", "-c", "slow", "job", "ls")

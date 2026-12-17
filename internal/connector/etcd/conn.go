@@ -45,11 +45,11 @@ passed.`,
 func newConnAddCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "add <name>",
-		Short: "Add a connection (creates an instance of the same name)",
+		Short: "Test and save a connection and its same-named instance",
 		Args:  cli.ExactArgs(1, "<name>", "name"),
 		Example: `  muxcat etcd conn add local --endpoints 127.0.0.1:2379 --set-default
   muxcat etcd conn add prod --endpoints h1.example.com:2379,h2.example.com:2379 --tls --cacert ./ca.pem
-  muxcat etcd conn add ro --endpoints 127.0.0.1:2379 --username alice --password s3cret --readonly`,
+  muxcat etcd conn add ro --endpoints 127.0.0.1:2379 --username alice --password s3cret --readonly --skip-test`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			name := args[0]
@@ -68,7 +68,7 @@ func newConnAddCmd() *cobra.Command {
 						"missing required flag --endpoints (usage: muxcat etcd conn add <name> --endpoints <host:port>[,<host:port>...])",
 						"--endpoints is required in non-interactive environments")
 				}
-				form, err := promptAddForm()
+				form, err := promptAddForm(cmd)
 				if err != nil {
 					return err
 				}
@@ -143,7 +143,10 @@ func newConnAddCmd() *cobra.Command {
 				AllowDangerous: cli.FlagBool(cmd, "allow-dangerous"),
 				Timeout:        timeout,
 			}
-			cfg, err := store.Add(name, inst, conn, cli.FlagBool(cmd, "set-default"))
+			cfg, err := cli.AddConnection(cmd, store, name, inst, conn, func() (*output.Result, error) {
+				candidate := &Config{Instances: map[string]Instance{name: inst}}
+				return probeConnection(cmd, candidate, name, conn, start)
+			})
 			if err != nil {
 				return err
 			}
@@ -162,7 +165,7 @@ func newConnAddCmd() *cobra.Command {
 	c.Flags().Bool("readonly", false, "allow read commands only")
 	c.Flags().Bool("allow-dangerous", false, "allow dangerous operations (del --prefix)")
 	c.Flags().String("timeout", "", "command timeout for this connection, overrides the global --timeout (e.g. 5s)")
-	c.Flags().Bool("set-default", false, "set as the default connection")
+	cli.AddConnFlags(c)
 	return c
 }
 
@@ -176,9 +179,9 @@ type addForm struct {
 }
 
 // promptAddForm fills in missing arguments with a huh form, only on a TTY.
-func promptAddForm() (addForm, error) {
+func promptAddForm(cmd *cobra.Command) (addForm, error) {
 	var form addForm
-	f := huh.NewForm(huh.NewGroup(
+	if err := cli.RunConnAddForm(cmd, huh.NewGroup(
 		huh.NewInput().
 			Title("Endpoints (comma-separated host:port)").
 			Validate(func(s string) error {
@@ -195,8 +198,7 @@ func promptAddForm() (addForm, error) {
 			Value(&form.password),
 		huh.NewConfirm().Title("TLS?").Value(&form.tls),
 		huh.NewConfirm().Title("Read-only?").Value(&form.readonly),
-	))
-	if err := f.Run(); err != nil {
+	)); err != nil {
 		return form, err
 	}
 	return form, nil
@@ -360,32 +362,40 @@ func newConnTestCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
+			result, err := probeConnection(cmd, cfg, name, conn, start)
 			if err != nil {
 				return err
 			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
-			defer cancel()
-			client, err := openClient(ctx, cfg, conn, timeout)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-			inst, err := cfg.instanceOf(conn)
-			if err != nil {
-				return err
-			}
-			status, err := client.Status(ctx, inst.Endpoints[0])
-			if err != nil {
-				return classifyErr(err, "connection test failed")
-			}
-			latency := time.Since(start).Milliseconds()
-			return cli.RenderResult(cmd, &output.Result{
-				Value:   map[string]any{"ok": true, "latency_ms": latency, "version": status.Version},
-				Message: fmt.Sprintf("connection ok (%d ms, etcd %s)", latency, status.Version),
-			}, meta(cfg, conn, name, start, false))
+			return cli.RenderResult(cmd, result, meta(cfg, conn, name, start, false))
 		},
 	}
+}
+
+func probeConnection(cmd *cobra.Command, cfg *Config, name string, conn Connection, start time.Time) (*output.Result, error) {
+	timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+	defer cancel()
+	client, err := openClient(ctx, cfg, conn, timeout)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = client.Close() }()
+	inst, err := cfg.instanceOf(conn)
+	if err != nil {
+		return nil, err
+	}
+	status, err := client.Status(ctx, inst.Endpoints[0])
+	if err != nil {
+		return nil, classifyErr(err, "connection test failed")
+	}
+	latency := time.Since(start).Milliseconds()
+	return &output.Result{
+		Value:   map[string]any{"ok": true, "latency_ms": latency, "version": status.Version},
+		Message: fmt.Sprintf("connection ok (%d ms, etcd %s)", latency, status.Version),
+	}, nil
 }
 
 func connNotFound(name string) *output.Error {

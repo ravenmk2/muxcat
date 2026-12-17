@@ -46,11 +46,11 @@ passed.`,
 func newConnAddCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "add <name>",
-		Short: "Add a connection (creates an instance of the same name)",
+		Short: "Test and save a connection and its same-named instance",
 		Args:  cli.ExactArgs(1, "<name>", "name"),
 		Example: `  muxcat jenkins conn add local --url http://127.0.0.1:8080 --username admin --set-default
-  muxcat jenkins conn add prod --url https://jenkins.internal --username deploy --token 11abc... --timeout 30s --set-default
-  muxcat jenkins conn add ro --url http://127.0.0.1:8080 --username reader --readonly`,
+  muxcat jenkins conn add prod --url https://jenkins.example.com --username deploy --token s3cret --timeout 30s --set-default
+  muxcat jenkins conn add ro --url http://127.0.0.1:8080 --username reader --readonly --skip-test`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			name := args[0]
@@ -68,7 +68,7 @@ func newConnAddCmd() *cobra.Command {
 						"missing required flag --url (usage: muxcat jenkins conn add <name> --url <url>)",
 						"--url is required in non-interactive environments")
 				}
-				form, err := promptAddForm()
+				form, err := promptAddForm(cmd)
 				if err != nil {
 					return err
 				}
@@ -122,7 +122,10 @@ func newConnAddCmd() *cobra.Command {
 				Readonly: readonly,
 				Timeout:  timeout,
 			}
-			if _, err := store.Add(name, inst, conn, cli.FlagBool(cmd, "set-default")); err != nil {
+			if _, err := cli.AddConnection(cmd, store, name, inst, conn, func() (*output.Result, error) {
+				candidate := &Config{Instances: map[string]Instance{name: inst}}
+				return probeConnection(cmd, candidate, name, conn, start)
+			}); err != nil {
 				return err
 			}
 			return cli.RenderResult(cmd, &output.Result{
@@ -135,7 +138,7 @@ func newConnAddCmd() *cobra.Command {
 	c.Flags().String("token", "", "API token (plaintext flag; stored encrypted)")
 	c.Flags().Bool("readonly", false, "allow read requests only")
 	c.Flags().String("timeout", "", "command timeout for this connection, overrides the global --timeout (e.g. 5s)")
-	c.Flags().Bool("set-default", false, "set as the default connection")
+	cli.AddConnFlags(c)
 	return c
 }
 
@@ -148,9 +151,9 @@ type addForm struct {
 }
 
 // promptAddForm fills in missing arguments with a huh form, only on a TTY.
-func promptAddForm() (addForm, error) {
+func promptAddForm(cmd *cobra.Command) (addForm, error) {
 	var form addForm
-	f := huh.NewForm(huh.NewGroup(
+	if err := cli.RunConnAddForm(cmd, huh.NewGroup(
 		huh.NewInput().
 			Title("URL").
 			Validate(func(s string) error {
@@ -166,8 +169,7 @@ func promptAddForm() (addForm, error) {
 			EchoMode(huh.EchoModePassword).
 			Value(&form.token),
 		huh.NewConfirm().Title("Read-only?").Value(&form.readonly),
-	))
-	if err := f.Run(); err != nil {
+	)); err != nil {
 		return form, err
 	}
 	return form, nil
@@ -327,50 +329,61 @@ func newConnTestCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
+			result, err := probeConnection(cmd, cfg, name, conn, start)
 			if err != nil {
 				return err
 			}
-			cl, err := newClient(cfg, conn, timeout)
-			if err != nil {
-				return err
-			}
-			cl.read.Connection, cl.read.Stderr = name, cmd.ErrOrStderr()
-			// Auth check: whoAmI reports the identity the token maps to,
-			// which is the surest way to confirm the credential works.
-			user := conn.Username
-			if r, err := cl.do(cmd.Context(), "GET", "/whoAmI/api/json?tree=authenticated,fullName", nil); err != nil {
-				return err
-			} else if v, derr := decodeBody(r.body); derr == nil {
-				if m, ok := v.(map[string]any); ok {
-					if fn, _ := m["fullName"].(string); fn != "" {
-						user = fn
-					}
-				}
-			}
-			// Version is best-effort: every Jenkins response carries the
-			// X-Jenkins header; a missing header must not fail an
-			// otherwise healthy test.
-			version, note := "", ""
-			if r, verr := cl.do(cmd.Context(), "GET", "/api/json?tree=mode", nil); verr == nil {
-				version = r.headers["X-Jenkins"]
-			}
-			if version == "" {
-				note = "version header unavailable"
-			}
-			latency := time.Since(start).Milliseconds()
-			value := map[string]any{"ok": true, "user": user, "latency_ms": latency, "version": version}
-			message := fmt.Sprintf("connection ok (%d ms, user %s, jenkins %s)", latency, user, version)
-			if note != "" {
-				value["note"] = note
-				message = fmt.Sprintf("connection ok (%d ms, user %s, %s)", latency, user, note)
-			}
-			return cli.RenderResult(cmd, &output.Result{
-				Value:   value,
-				Message: message,
-			}, meta(name, start, false))
+			return cli.RenderResult(cmd, result, meta(name, start, false))
 		},
 	}
+}
+
+func probeConnection(cmd *cobra.Command, cfg *Config, name string, conn Connection, start time.Time) (*output.Result, error) {
+	timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
+	if err != nil {
+		return nil, err
+	}
+	cl, err := newClient(cfg, conn, timeout)
+	if err != nil {
+		return nil, err
+	}
+	cl.read.Connection, cl.read.Stderr = name, cmd.ErrOrStderr()
+	// Auth check: whoAmI reports the identity the token maps to,
+	// which is the surest way to confirm the credential works.
+	user := conn.Username
+	if r, err := cl.do(cmd.Context(), "GET", "/whoAmI/api/json?tree=authenticated,fullName", nil); err != nil {
+		return nil, err
+	} else if v, derr := decodeBody(r.body); derr == nil {
+		if m, ok := v.(map[string]any); ok {
+			if authenticated, ok := m["authenticated"].(bool); ok && !authenticated && conn.Token != "" {
+				return nil, output.NewError(output.CodeAuthFailed, "Jenkins did not authenticate the supplied token", "check the username and API token")
+			}
+			if fn, _ := m["fullName"].(string); fn != "" {
+				user = fn
+			}
+		}
+	}
+	// Version is best-effort: every Jenkins response carries the
+	// X-Jenkins header; a missing header must not fail an
+	// otherwise healthy test.
+	version, note := "", ""
+	if r, verr := cl.do(cmd.Context(), "GET", "/api/json?tree=mode", nil); verr == nil {
+		version = r.headers["X-Jenkins"]
+	}
+	if version == "" {
+		note = "version header unavailable"
+	}
+	latency := time.Since(start).Milliseconds()
+	value := map[string]any{"ok": true, "user": user, "latency_ms": latency, "version": version}
+	message := fmt.Sprintf("connection ok (%d ms, user %s, jenkins %s)", latency, user, version)
+	if note != "" {
+		value["note"] = note
+		message = fmt.Sprintf("connection ok (%d ms, user %s, %s)", latency, user, note)
+	}
+	return &output.Result{
+		Value:   value,
+		Message: message,
+	}, nil
 }
 
 func connNotFound(name string) *output.Error {

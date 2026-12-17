@@ -331,7 +331,7 @@ func newRmqServer(t *testing.T) *rmqServer {
 
 func (s *rmqServer) addConn(t *testing.T, name string, extra ...string) {
 	t.Helper()
-	args := append([]string{"rmq", "conn", "add", name, "--url", s.URL, "--username", "admin", "--password", testPassword}, extra...)
+	args := append([]string{"rmq", "conn", "add", name, "--skip-test", "--url", s.URL, "--username", "admin", "--password", testPassword}, extra...)
 	if out, err := runMuxcat(t, args...); err != nil {
 		t.Fatalf("conn add %s failed: %v\n%s", name, err, out)
 	}
@@ -394,7 +394,7 @@ func TestConnAddRejectsUserinfoURL(t *testing.T) {
 func TestAuthFailedHint(t *testing.T) {
 	setupEnv(t)
 	s := newRmqServer(t)
-	if out, err := runMuxcat(t, "rmq", "conn", "add", "bad", "--url", s.URL, "--username", "admin", "--password", "wrong-pw"); err != nil {
+	if out, err := runMuxcat(t, "rmq", "conn", "add", "bad", "--skip-test", "--url", s.URL, "--username", "admin", "--password", "wrong-pw"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	_, err := runMuxcat(t, "rmq", "conn", "test", "bad")
@@ -838,7 +838,7 @@ func TestConnectFailedAndTimeout(t *testing.T) {
 	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	deadURL := dead.URL
 	dead.Close()
-	if out, err := runMuxcat(t, "rmq", "conn", "add", "dead", "--url", deadURL); err != nil {
+	if out, err := runMuxcat(t, "rmq", "conn", "add", "dead", "--skip-test", "--url", deadURL); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	_, err := runMuxcat(t, "rmq", "-c", "dead", "queue", "ls")
@@ -856,7 +856,7 @@ func TestConnectFailedAndTimeout(t *testing.T) {
 		_, _ = w.Write([]byte(`[]`))
 	}))
 	defer slow.Close()
-	if _, err := runMuxcat(t, "rmq", "conn", "add", "slow", "--url", slow.URL, "--timeout", "50ms"); err != nil {
+	if _, err := runMuxcat(t, "rmq", "conn", "add", "slow", "--skip-test", "--url", slow.URL, "--timeout", "50ms"); err != nil {
 		t.Fatal(err)
 	}
 	_, err = runMuxcat(t, "rmq", "-c", "slow", "queue", "ls")

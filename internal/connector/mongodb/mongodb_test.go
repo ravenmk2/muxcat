@@ -54,7 +54,7 @@ func stubStdinTTY(t *testing.T, tty bool) {
 
 func addConn(t *testing.T, name string, extra ...string) string {
 	t.Helper()
-	args := append([]string{"mongodb", "conn", "add", name, "--host", "127.0.0.1"}, extra...)
+	args := append([]string{"mongodb", "conn", "add", name, "--skip-test", "--host", "127.0.0.1"}, extra...)
 	out, err := runMuxcat(t, args...)
 	if err != nil {
 		t.Fatalf("conn add %s failed: %v\n%s", name, err, out)
@@ -192,7 +192,7 @@ func TestConnAddDefaults(t *testing.T) {
 
 func TestConnAddURI(t *testing.T) {
 	setupEnv(t)
-	out, err := runMuxcat(t, "mongodb", "conn", "add", "rs",
+	out, err := runMuxcat(t, "mongodb", "conn", "add", "rs", "--skip-test",
 		"--uri", "mongodb://alice:s3cret@db.example.com:27018/shop?authSource=users&tls=true&replicaSet=rs0",
 		"--set-default")
 	if err != nil {
@@ -221,7 +221,7 @@ func TestConnAddURI(t *testing.T) {
 	}
 
 	// explicit flags override URI values
-	if _, err := runMuxcat(t, "mongodb", "conn", "add", "ovr",
+	if _, err := runMuxcat(t, "mongodb", "conn", "add", "ovr", "--skip-test",
 		"--uri", "mongodb://alice@db.example.com:27018/shop",
 		"--host", "10.0.0.2", "--port", "27019", "--database", "other"); err != nil {
 		t.Fatalf("conn add override: %v", err)

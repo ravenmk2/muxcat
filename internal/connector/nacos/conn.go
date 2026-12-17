@@ -44,11 +44,11 @@ used when -c/--conn is not passed.`,
 func newConnAddCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "add <name>",
-		Short: "Add a connection (creates an instance of the same name)",
+		Short: "Test and save a connection and its same-named instance",
 		Args:  cli.ExactArgs(1, "<name>", "name"),
 		Example: `  muxcat nacos conn add local --url http://127.0.0.1:8848 --username nacos --set-default
-  muxcat nacos conn add prod --url https://nacos.internal --username ops --namespace staging --version 3 --timeout 30s
-  muxcat nacos conn add ro --url http://127.0.0.1:8848 --readonly`,
+  muxcat nacos conn add prod --url https://nacos.example.com --username ops --namespace staging --version 3 --timeout 30s
+  muxcat nacos conn add ro --url http://127.0.0.1:8848 --readonly --skip-test`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			name := args[0]
@@ -70,7 +70,7 @@ func newConnAddCmd() *cobra.Command {
 						"missing required flag --url (usage: muxcat nacos conn add <name> --url <url>)",
 						"--url is required in non-interactive environments")
 				}
-				form, err := promptAddForm()
+				form, err := promptAddForm(cmd)
 				if err != nil {
 					return err
 				}
@@ -137,7 +137,10 @@ func newConnAddCmd() *cobra.Command {
 				Readonly:  readonly,
 				Timeout:   timeout,
 			}
-			if _, err := store.Add(name, inst, conn, cli.FlagBool(cmd, "set-default")); err != nil {
+			if _, err := cli.AddConnection(cmd, store, name, inst, conn, func() (*output.Result, error) {
+				candidate := &Config{Instances: map[string]Instance{name: inst}}
+				return probeConnection(cmd, candidate, name, conn, start)
+			}); err != nil {
 				return err
 			}
 			return cli.RenderResult(cmd, &output.Result{
@@ -153,7 +156,7 @@ func newConnAddCmd() *cobra.Command {
 	c.Flags().String("version", "", "server major version pin: auto|2|3 (default auto, detected on first use)")
 	c.Flags().Bool("readonly", false, "allow read operations only")
 	c.Flags().String("timeout", "", "command timeout for this connection, overrides the global --timeout (e.g. 5s)")
-	c.Flags().Bool("set-default", false, "set as the default connection")
+	cli.AddConnFlags(c)
 	return c
 }
 
@@ -167,9 +170,9 @@ type addForm struct {
 }
 
 // promptAddForm fills in missing arguments with a huh form, only on a TTY.
-func promptAddForm() (addForm, error) {
+func promptAddForm(cmd *cobra.Command) (addForm, error) {
 	var form addForm
-	f := huh.NewForm(huh.NewGroup(
+	if err := cli.RunConnAddForm(cmd, huh.NewGroup(
 		huh.NewInput().
 			Title("URL").
 			Validate(func(s string) error {
@@ -186,8 +189,7 @@ func promptAddForm() (addForm, error) {
 			Value(&form.password),
 		huh.NewInput().Title("Namespace (optional, default public)").Value(&form.namespace),
 		huh.NewConfirm().Title("Read-only?").Value(&form.readonly),
-	))
-	if err := f.Run(); err != nil {
+	)); err != nil {
 		return form, err
 	}
 	return form, nil
@@ -352,46 +354,54 @@ access to the server version does not prevent anonymous connection tests.`,
 			if err != nil {
 				return err
 			}
-			timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
+			result, err := probeConnection(cmd, cfg, name, conn, start)
 			if err != nil {
 				return err
 			}
-			cl, err := newClient(cfg, conn, timeout)
-			if err != nil {
-				return err
-			}
-			cl.read.Connection, cl.read.Stderr = name, cmd.ErrOrStderr()
-			if err := cl.ensureReady(cmd.Context()); err != nil {
-				return err
-			}
-			// Auto-detection and login each confirm reachability. Without
-			// either, the state request is the only network operation.
-			serverVersion, err := cl.probeState(cmd.Context())
-			if err != nil && cl.versionPin != "auto" && !cl.hasCreds() {
-				return err
-			}
-			auth := "anonymous"
-			if cl.hasCreds() {
-				auth = "authenticated as " + cl.username
-			}
-			latency := time.Since(start).Milliseconds()
-			value := map[string]any{
-				"ok":          true,
-				"api_version": fmt.Sprintf("v%d", cl.version),
-				"auth":        auth,
-				"latency_ms":  latency,
-			}
-			message := fmt.Sprintf("connection ok (%d ms, nacos %s, %s)", latency, value["api_version"], auth)
-			if serverVersion != "" {
-				value["server_version"] = serverVersion
-				message = fmt.Sprintf("connection ok (%d ms, nacos %s, server %s, %s)", latency, value["api_version"], serverVersion, auth)
-			}
-			return cli.RenderResult(cmd, &output.Result{
-				Value:   value,
-				Message: message,
-			}, meta(name, start, false))
+			return cli.RenderResult(cmd, result, meta(name, start, false))
 		},
 	}
+}
+
+func probeConnection(cmd *cobra.Command, cfg *Config, name string, conn Connection, start time.Time) (*output.Result, error) {
+	timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
+	if err != nil {
+		return nil, err
+	}
+	cl, err := newClient(cfg, conn, timeout)
+	if err != nil {
+		return nil, err
+	}
+	cl.read.Connection, cl.read.Stderr = name, cmd.ErrOrStderr()
+	if err := cl.ensureReady(cmd.Context()); err != nil {
+		return nil, err
+	}
+	// Auto-detection and login each confirm reachability. Without
+	// either, the state request is the only network operation.
+	serverVersion, err := cl.probeState(cmd.Context())
+	if err != nil && cl.versionPin != "auto" && !cl.hasCreds() {
+		return nil, err
+	}
+	auth := "anonymous"
+	if cl.hasCreds() {
+		auth = "authenticated as " + cl.username
+	}
+	latency := time.Since(start).Milliseconds()
+	value := map[string]any{
+		"ok":          true,
+		"api_version": fmt.Sprintf("v%d", cl.version),
+		"auth":        auth,
+		"latency_ms":  latency,
+	}
+	message := fmt.Sprintf("connection ok (%d ms, nacos %s, %s)", latency, value["api_version"], auth)
+	if serverVersion != "" {
+		value["server_version"] = serverVersion
+		message = fmt.Sprintf("connection ok (%d ms, nacos %s, server %s, %s)", latency, value["api_version"], serverVersion, auth)
+	}
+	return &output.Result{
+		Value:   value,
+		Message: message,
+	}, nil
 }
 
 func connNotFound(name string) *output.Error {

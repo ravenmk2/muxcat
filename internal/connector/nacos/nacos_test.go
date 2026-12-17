@@ -499,7 +499,7 @@ func (s *ncServer) deleteCount(dataID, group, ns string) int {
 
 func (s *ncServer) addConn(t *testing.T, name string, extra ...string) {
 	t.Helper()
-	args := append([]string{"nacos", "conn", "add", name, "--url", s.URL}, extra...)
+	args := append([]string{"nacos", "conn", "add", name, "--skip-test", "--url", s.URL}, extra...)
 	if out, err := runMuxcat(t, args...); err != nil {
 		t.Fatalf("conn add %s failed: %v\n%s", name, err, out)
 	}
@@ -588,7 +588,7 @@ func TestPinnedAnonymousConnTestRequiresResponse(t *testing.T) {
 				_, _ = w.Write([]byte("s3cret"))
 			}))
 			t.Cleanup(server.Close)
-			if _, err := runMuxcat(t, "nacos", "conn", "add", "local", "--url", server.URL, "--version", version); err != nil {
+			if _, err := runMuxcat(t, "nacos", "conn", "add", "local", "--skip-test", "--url", server.URL, "--version", version); err != nil {
 				t.Fatal(err)
 			}
 			env := runJSON(t, "nacos", "conn", "test", "local")
@@ -1052,7 +1052,7 @@ func TestConnectFailed(t *testing.T) {
 	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	deadURL := dead.URL
 	dead.Close()
-	if out, err := runMuxcat(t, "nacos", "conn", "add", "dead", "--url", deadURL); err != nil {
+	if out, err := runMuxcat(t, "nacos", "conn", "add", "dead", "--skip-test", "--url", deadURL); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	_, err := runMuxcat(t, "nacos", "config", "ls")

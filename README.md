@@ -43,6 +43,19 @@ and read the same output.
 Design baselines, not hard limits — see `docs/connectors/` for
 per-connector compatibility notes.
 
+## Add a connection
+
+```sh
+muxcat redis conn add local --host 127.0.0.1 --set-default
+muxcat redis conn add offline --host redis.example.com --skip-test
+```
+
+By default, `conn add` runs the same checks as `conn test` before saving.
+A failed test leaves the configuration and default connection unchanged.
+Use `--skip-test` to save offline. Local validation still applies.
+The interactive form defaults to testing unless you explicitly skip it.
+For SQLite, testing with `--ensure-db` can create the file during setup.
+
 ## Inspect local configuration
 
 ```sh

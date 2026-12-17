@@ -49,7 +49,7 @@ JSON 参数中的有符号 64 位整数以整数类型传给两个协议驱动�
 
 与 rabbitmq connector 同构：`conn add/set-passwd/ls/show/rm/default/test`。
 
-- `conn add <name> --url <u> [--protocol 0.9.1|1.0] [--username u] [--password p] [--vhost /] [--readonly] [--timeout 30s] [--tls-skip-verify] [--set-default]`。`--url`/`--protocol` 建 instance，其余建 connection；`--vhost` 在此是**写入配置默认值**。
+- `conn add <name> --url <u> [--protocol 0.9.1|1.0] [--username u] [--password p] [--vhost /] [--readonly] [--timeout 30s] [--tls-skip-verify] [--set-default] [--skip-test]`。默认通过 `conn test` 后才保存，`--skip-test` 仅跳过连接测试。`--url`/`--protocol` 建 instance，其余建 connection；`--vhost` 在此是**写入配置默认值**。
 - `conn set-passwd <name> [--password-stdin]` 更新本地保存的连接密码，不修改服务端账号。
 - `conn ls` 文本列 `name, url, protocol, username, vhost, readonly, default`。
 - `conn test <name>`：真实握手 + server properties 探测（两条协议都能拿到 `product`/`version`），data `{ok, latency_ms, product, version, protocol, vhost}` + Message。

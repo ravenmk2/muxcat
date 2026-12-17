@@ -222,7 +222,7 @@ func runMuxcatIn(t *testing.T, stdin string, args ...string) (string, error) {
 
 func (s *o2Server) addConn(t *testing.T, name string, extra ...string) {
 	t.Helper()
-	args := append([]string{"o2", "conn", "add", name, "--url", s.URL, "--username", "root@example.com"}, extra...)
+	args := append([]string{"o2", "conn", "add", name, "--skip-test", "--url", s.URL, "--username", "root@example.com"}, extra...)
 	if out, err := runMuxcat(t, args...); err != nil {
 		t.Fatalf("conn add %s failed: %v\n%s", name, err, out)
 	}
@@ -563,7 +563,7 @@ func TestConnectFailedAndTimeout(t *testing.T) {
 	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	deadURL := dead.URL
 	dead.Close()
-	if out, err := runMuxcat(t, "o2", "conn", "add", "dead", "--url", deadURL); err != nil {
+	if out, err := runMuxcat(t, "o2", "conn", "add", "dead", "--skip-test", "--url", deadURL); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	_, err := runMuxcat(t, "o2", "-c", "dead", "stream", "ls")
@@ -581,7 +581,7 @@ func TestConnectFailedAndTimeout(t *testing.T) {
 		_, _ = w.Write([]byte(`{"list":[]}`))
 	}))
 	defer slow.Close()
-	if _, err := runMuxcat(t, "o2", "conn", "add", "slow", "--url", slow.URL, "--timeout", "50ms"); err != nil {
+	if _, err := runMuxcat(t, "o2", "conn", "add", "slow", "--skip-test", "--url", slow.URL, "--timeout", "50ms"); err != nil {
 		t.Fatal(err)
 	}
 	_, err = runMuxcat(t, "o2", "-c", "slow", "stream", "ls")

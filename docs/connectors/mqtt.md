@@ -34,7 +34,7 @@ mqtt connector 走 MQTT **wire 协议**（数据面），与 emqx connector（Ma
 ```
 
 - `instances`：`{url, protocolVersion}`。**protocolVersion 是 instance 属性**（端点方言）：严格枚举 `3` / `5`（默认 `3`，缺省不写盘），其他值报 `CONFIG_INVALID` 并列出合法值。url 规范 scheme 为 `mqtt`/`mqtts`/`ws`/`wss`（业界惯例，同 mqtt.org URI scheme / MQTT.js / MQTTX）；`conn add` 时把别名归一化后存储（`tcp://`→`mqtt://`、`ssl://`/`tls://`→`mqtts://`），配置里永远是规范 scheme。缺省端口自动补齐：mqtt 1883、mqtts 8883、ws 80、wss 443。ws/wss 可带 path（如 `ws://host:8083/mqtt`）。**不得内嵌 user:password@**（违反报 `CONFIG_INVALID`，hint 引导 `--username/--password`）。
-- `connections`：`{instance, username?, password?, clientId?, readonly?, timeout?, tlsSkipVerify?}`。`clientId` 缺省为每次会话随机生成 `muxcat-<pid>-<rand>`；会话固定 clean start（批模式短会话，无 cleanStart 配置项）。数据命令（`pub`/`sub`/`conn test`）支持 `--client-id` 命令级覆盖：flag > connection.clientId > 随机。**注意**：MQTT 规范要求 broker 断开同 clientID 的旧会话——并发跑多个命令时不要复用同一固定 ID，否则会互相踢断。
+- `connections`：`{instance, username?, password?, clientId?, readonly?, timeout?, tlsSkipVerify?}`。`clientId` 缺省为每次会话随机生成 `muxcat-<pid>-<rand>`；会话固定 clean start（批模式短会话，无 cleanStart 配置项）。数据命令（`pub`/`sub`/`conn test`）支持 `--client-id` 命令级覆盖：flag > connection.clientId > 随机。**注意**：MQTT 规范要求 broker 断开同 clientID 的旧会话——`conn add` 默认测试也会连接 broker，并发跑多个命令时不要复用同一固定 ID，否则会互相踢断。
 - `tlsSkipVerify`：仅对 `mqtts://`/`wss://` 有意义；`mqtt://`/`ws://` 下设置为 true 报 `CONFIG_INVALID`。每次以 skip-verify 建连时 stderr 打一行安全警告。
 - 凭据仅活于 connection；密码经 client options（内存）传给库，**不进 URL、不进错误消息**；`enc:v1:` 落盘；`conn ls/show` 不回显。schema：`schema/mqtt.schema.json`。
 - dial 层按规范 scheme 直接拨号：v5 实现按 `mqtt`/`mqtts`/`ws`/`wss` 分派 net/tls/websocket 拨号（原生支持，无需翻译）；v3 库只认 `tcp`/`ssl`/`ws`/`wss`，由 dial 层做 `mqtt`→`tcp`、`mqtts`→`ssl` 映射（仅建连参数，不回写配置）。
@@ -45,7 +45,7 @@ mqtt connector 走 MQTT **wire 协议**（数据面），与 emqx connector（Ma
 
 与 amqp connector 同构：`conn add/set-passwd/ls/show/rm/default/test`。
 
-- `conn add <name> --url <u> [--protocol-version 3|5] [--username u] [--password p] [--client-id id] [--readonly] [--timeout <dur>] [--tls-skip-verify] [--set-default]`。`--url`/`--protocol-version` 建 instance，其余建 connection。TTY 缺参走 huh 表单（密码 EchoModePassword）；非 TTY 缺 `--url` 报 `MISSING_ARGUMENT`。
+- `conn add <name> --url <u> [--protocol-version 3|5] [--username u] [--password p] [--client-id id] [--readonly] [--timeout <dur>] [--tls-skip-verify] [--set-default] [--skip-test]`。默认通过 `conn test` 后才保存，`--skip-test` 仅跳过连接测试。`--url`/`--protocol-version` 建 instance，其余建 connection。TTY 缺参走 huh 表单（密码 EchoModePassword）；非 TTY 缺 `--url` 报 `MISSING_ARGUMENT`。
 - `conn set-passwd <name> [--password-stdin]` 更新本地保存的连接密码，不修改服务端账号。
 - `conn ls` 文本列 `name, url, protocol, username, readonly, default`。
 - `conn test <name>`：真实 dial + CONNACK，data `{ok, latency_ms, protocol, transport}` + Message。MQTT 的 CONNACK 不携带 broker product/version，故只报协议版本与传输方式。

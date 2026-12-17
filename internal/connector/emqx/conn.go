@@ -76,11 +76,11 @@ func newConnSetSecretCmd() *cobra.Command {
 func newConnAddCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "add <name>",
-		Short: "Add a connection (creates an instance of the same name)",
+		Short: "Test and save a connection and its same-named instance",
 		Args:  cli.ExactArgs(1, "<name>", "name"),
-		Example: `  muxcat emqx conn add local --url http://127.0.0.1:18083 --username admin --set-default
-  muxcat emqx conn add prod --url https://emqx.internal:18083 --api-key KEY --api-secret SECRET --timeout 30s
-  muxcat emqx conn add ro --url http://127.0.0.1:18083 --username viewer --readonly`,
+		Example: `  muxcat emqx conn add local --url http://127.0.0.1:18083 --username guest --password s3cret --set-default
+  muxcat emqx conn add prod --url https://emqx.example.com:18083 --api-key KEY --api-secret SECRET --timeout 30s
+  muxcat emqx conn add ro --url http://127.0.0.1:18083 --username guest --password s3cret --readonly --skip-test`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
 			name := args[0]
@@ -100,7 +100,7 @@ func newConnAddCmd() *cobra.Command {
 						"missing required flag --url (usage: muxcat emqx conn add <name> --url <url>)",
 						"--url is required in non-interactive environments")
 				}
-				form, err := promptAddForm()
+				form, err := promptAddForm(cmd)
 				if err != nil {
 					return err
 				}
@@ -161,7 +161,10 @@ func newConnAddCmd() *cobra.Command {
 				Readonly:  readonly,
 				Timeout:   timeout,
 			}
-			if _, err := store.Add(name, inst, conn, cli.FlagBool(cmd, "set-default")); err != nil {
+			if _, err := cli.AddConnection(cmd, store, name, inst, conn, func() (*output.Result, error) {
+				candidate := &Config{Instances: map[string]Instance{name: inst}}
+				return probeConnection(cmd, candidate, name, conn, start)
+			}); err != nil {
 				return err
 			}
 			return cli.RenderResult(cmd, &output.Result{
@@ -176,7 +179,7 @@ func newConnAddCmd() *cobra.Command {
 	c.Flags().String("api-secret", "", "API secret (plaintext flag; stored encrypted)")
 	c.Flags().Bool("readonly", false, "allow read operations only")
 	c.Flags().String("timeout", "", "command timeout for this connection, overrides the global --timeout (e.g. 5s)")
-	c.Flags().Bool("set-default", false, "set as the default connection")
+	cli.AddConnFlags(c)
 	return c
 }
 
@@ -214,10 +217,10 @@ type addForm struct {
 // promptAddForm fills in missing arguments with a huh form, only on a
 // TTY. The credential-kind selector decides which pair to prompt for
 // (dashboard, API key, or both).
-func promptAddForm() (addForm, error) {
+func promptAddForm(cmd *cobra.Command) (addForm, error) {
 	var form addForm
 	kind := "dashboard"
-	if err := huh.NewForm(huh.NewGroup(
+	first := huh.NewForm(huh.NewGroup(
 		huh.NewInput().
 			Title("URL").
 			Validate(func(s string) error {
@@ -235,7 +238,8 @@ func promptAddForm() (addForm, error) {
 				huh.NewOption("both", "both"),
 			).
 			Value(&kind),
-	)).Run(); err != nil {
+	)).WithInput(cmd.InOrStdin()).WithOutput(cmd.ErrOrStderr())
+	if err := first.RunWithContext(cmd.Context()); err != nil {
 		return form, err
 	}
 	var groups []*huh.Group
@@ -260,7 +264,7 @@ func promptAddForm() (addForm, error) {
 	groups = append(groups, huh.NewGroup(
 		huh.NewConfirm().Title("Read-only?").Value(&form.readonly),
 	))
-	if err := huh.NewForm(groups...).Run(); err != nil {
+	if err := cli.RunConnAddForm(cmd, groups...); err != nil {
 		return form, err
 	}
 	return form, nil
@@ -422,67 +426,75 @@ func newConnTestCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
+			result, err := probeConnection(cmd, cfg, name, conn, start)
 			if err != nil {
 				return err
 			}
-			cl, err := newClient(cfg, conn, timeout)
-			if err != nil {
-				return err
-			}
-			cl.read.Connection, cl.read.Stderr = name, cmd.ErrOrStderr()
-			dashboard, apikey, err := credPairsOf(conn)
-			if err != nil {
-				return err
-			}
-			auth := map[string]any{}
-			version, edition := "", ""
-			// Each configured pair is verified once: the API key pair with
-			// HTTP Basic, the dashboard pair with a login + bearer JWT.
-			if apikey {
-				v, e, err := cl.probeWithBasic(cmd.Context())
-				if err != nil {
-					return err
-				}
-				auth["apiKey"] = "ok"
-				if v != "" {
-					version = v
-				}
-				if e != "" {
-					edition = e
-				}
-			} else {
-				auth["apiKey"] = "not configured"
-			}
-			if dashboard {
-				v, e, err := cl.probeWithDashboard(cmd.Context())
-				if err != nil {
-					return err
-				}
-				auth["dashboard"] = "ok (" + cl.username + ")"
-				if v != "" {
-					version = v
-				}
-				if e != "" {
-					edition = e
-				}
-			} else {
-				auth["dashboard"] = "not configured"
-			}
-			latency := time.Since(start).Milliseconds()
-			value := map[string]any{
-				"ok":         true,
-				"auth":       auth,
-				"version":    version,
-				"edition":    edition,
-				"latency_ms": latency,
-			}
-			return cli.RenderResult(cmd, &output.Result{
-				Value:   value,
-				Message: fmt.Sprintf("connection ok (%d ms, emqx %s %s)", latency, version, edition),
-			}, meta(name, start, false))
+			return cli.RenderResult(cmd, result, meta(name, start, false))
 		},
 	}
+}
+
+func probeConnection(cmd *cobra.Command, cfg *Config, name string, conn Connection, start time.Time) (*output.Result, error) {
+	timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
+	if err != nil {
+		return nil, err
+	}
+	cl, err := newClient(cfg, conn, timeout)
+	if err != nil {
+		return nil, err
+	}
+	cl.read.Connection, cl.read.Stderr = name, cmd.ErrOrStderr()
+	dashboard, apikey, err := credPairsOf(conn)
+	if err != nil {
+		return nil, err
+	}
+	auth := map[string]any{}
+	version, edition := "", ""
+	// Each configured pair is verified once: the API key pair with
+	// HTTP Basic, the dashboard pair with a login + bearer JWT.
+	if apikey {
+		v, e, err := cl.probeWithBasic(cmd.Context())
+		if err != nil {
+			return nil, err
+		}
+		auth["apiKey"] = "ok"
+		if v != "" {
+			version = v
+		}
+		if e != "" {
+			edition = e
+		}
+	} else {
+		auth["apiKey"] = "not configured"
+	}
+	if dashboard {
+		v, e, err := cl.probeWithDashboard(cmd.Context())
+		if err != nil {
+			return nil, err
+		}
+		auth["dashboard"] = "ok (" + cl.username + ")"
+		if v != "" {
+			version = v
+		}
+		if e != "" {
+			edition = e
+		}
+	} else {
+		auth["dashboard"] = "not configured"
+	}
+	latency := time.Since(start).Milliseconds()
+	value := map[string]any{
+		"ok":         true,
+		"auth":       auth,
+		"version":    version,
+		"edition":    edition,
+		"latency_ms": latency,
+	}
+	return &output.Result{
+		Value:   value,
+		Message: fmt.Sprintf("connection ok (%d ms, emqx %s %s)", latency, version, edition),
+	}, nil
 }
 
 // probeWithBasic verifies the API key pair: GET /api/v5/nodes with HTTP

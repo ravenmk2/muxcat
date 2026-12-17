@@ -587,9 +587,11 @@ func TestConnAddEnsureDb(t *testing.T) {
 		t.Fatalf("add without --ensure-db on missing file: err=%v", err)
 	}
 
-	// With --ensure-db the connection is stored and the file is created on
-	// first use.
+	// The default connection test is the first use of --ensure-db.
 	addConn(t, "local", dbPath)
+	if _, err := os.Stat(dbPath); err != nil {
+		t.Fatalf("connection test should create the file: %v", err)
+	}
 	queryOK(t, "CREATE TABLE t(id INTEGER PRIMARY KEY)")
 	if _, err := os.Stat(dbPath); err != nil {
 		t.Fatalf("database file should exist after first use: %v", err)
@@ -617,6 +619,31 @@ func TestConnAddEnsureDb(t *testing.T) {
 	_, err = runMuxcat(t, "sqlite", "query", "SELECT 1", "-c", "strict")
 	if err == nil || output.ToError(err).Code != output.CodeConnectFailed {
 		t.Fatalf("query on missing file without ensureDb: err=%v", err)
+	}
+}
+
+func TestConnAddChecksFileBeforeSaving(t *testing.T) {
+	path := setupEnv(t)
+	if err := os.WriteFile(path, []byte("not a SQLite database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runMuxcat(t, "sqlite", "conn", "add", "bad", "--path", path); err == nil {
+		t.Fatal("accepted invalid SQLite file")
+	}
+	if _, err := os.Stat(filepath.Join(os.Getenv("MUXCAT_HOME"), FileName)); !os.IsNotExist(err) {
+		t.Fatal("failed test should leave no connector config")
+	}
+	missing := filepath.Join(t.TempDir(), "later.db")
+	if _, err := runMuxcat(t, "sqlite", "conn", "add", "later", "--path", missing, "--skip-test"); err == nil || output.ToError(err).Code != output.CodeConfigInvalid {
+		t.Fatal("--skip-test bypassed local validation")
+	}
+	addConn(t, "later", missing, "--skip-test")
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatal("--skip-test opened the database")
+	}
+	queryOK(t, "SELECT 1")
+	if _, err := os.Stat(missing); err != nil {
+		t.Fatal(err)
 	}
 }
 

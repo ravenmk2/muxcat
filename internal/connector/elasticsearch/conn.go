@@ -56,10 +56,10 @@ is not passed.`,
 func newConnAddCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "add <name>",
-		Short: "Add a connection (creates an instance of the same name)",
+		Short: "Test and save a connection and its same-named instance",
 		Args:  cli.ExactArgs(1, "<name>", "name"),
 		Example: `  muxcat elasticsearch conn add local --url http://127.0.0.1:9200 --set-default
-  muxcat elasticsearch conn add prod --url https://es.example.com:9200 --username elastic --password s3cret --insecure-skip-verify
+  muxcat elasticsearch conn add offline --url https://es.example.com:9200 --username guest --password s3cret --skip-test
   muxcat elasticsearch conn add ro --url https://es.example.com:9200 --apikey <base64-id:key> --readonly`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			start := time.Now()
@@ -80,7 +80,7 @@ func newConnAddCmd() *cobra.Command {
 						"missing required flag --url (usage: muxcat elasticsearch conn add <name> --url <url>)",
 						"--url is required in non-interactive environments")
 				}
-				form, err := promptAddForm()
+				form, err := promptAddForm(cmd)
 				if err != nil {
 					return err
 				}
@@ -161,7 +161,10 @@ func newConnAddCmd() *cobra.Command {
 				Timeout:            timeout,
 				InsecureSkipVerify: skipVerify,
 			}
-			if _, err := store.Add(name, inst, conn, cli.FlagBool(cmd, "set-default")); err != nil {
+			if _, err := cli.AddConnection(cmd, store, name, inst, conn, func() (*output.Result, error) {
+				candidate := &Config{Instances: map[string]Instance{name: inst}}
+				return probeConnection(cmd, candidate, name, conn, start)
+			}); err != nil {
 				return err
 			}
 			return cli.RenderResult(cmd, &output.Result{
@@ -176,7 +179,7 @@ func newConnAddCmd() *cobra.Command {
 	c.Flags().Bool("insecure-skip-verify", false, "skip TLS certificate verification (insecure; for self-signed servers)")
 	c.Flags().Bool("readonly", false, "allow read requests only")
 	c.Flags().String("timeout", "", "command timeout for this connection, overrides the global --timeout (e.g. 5s)")
-	c.Flags().Bool("set-default", false, "set as the default connection")
+	cli.AddConnFlags(c)
 	return c
 }
 
@@ -190,9 +193,9 @@ type addForm struct {
 }
 
 // promptAddForm fills in missing arguments with a huh form, only on a TTY.
-func promptAddForm() (addForm, error) {
+func promptAddForm(cmd *cobra.Command) (addForm, error) {
 	var form addForm
-	f := huh.NewForm(huh.NewGroup(
+	if err := cli.RunConnAddForm(cmd, huh.NewGroup(
 		huh.NewInput().
 			Title("URL").
 			Validate(func(s string) error {
@@ -212,8 +215,7 @@ func promptAddForm() (addForm, error) {
 			EchoMode(huh.EchoModePassword).
 			Value(&form.apiKey),
 		huh.NewConfirm().Title("Read-only?").Value(&form.readonly),
-	))
-	if err := f.Run(); err != nil {
+	)); err != nil {
 		return form, err
 	}
 	return form, nil
@@ -384,49 +386,57 @@ func newConnTestCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
+			result, err := probeConnection(cmd, cfg, name, conn, start)
 			if err != nil {
 				return err
 			}
-			cl, err := newClient(cfg, conn, timeout)
-			if err != nil {
-				return err
-			}
-			cl.read.Connection, cl.read.Stderr = name, cmd.ErrOrStderr()
-			// GET / is the root info endpoint: auth check + version probe.
-			r, err := cl.do(cmd.Context(), "GET", "/", nil)
-			if err != nil {
-				return err
-			}
-			var root struct {
-				ClusterName string `json:"cluster_name"`
-				Version     struct {
-					Number string `json:"number"`
-				} `json:"version"`
-			}
-			_ = json.Unmarshal(r.body, &root)
-			latency := time.Since(start).Milliseconds()
-			value := map[string]any{
-				"ok":           true,
-				"latency_ms":   latency,
-				"version":      root.Version.Number,
-				"cluster_name": root.ClusterName,
-			}
-			message := fmt.Sprintf("connection ok (%d ms, elasticsearch %s, cluster %s)", latency, root.Version.Number, root.ClusterName)
-			// X-Elastic-Product is present on Elasticsearch 7.14+; its absence
-			// means a fork (e.g. OpenSearch) or a very old server — degrade to
-			// a warning instead of failing an otherwise healthy probe.
-			if !strings.EqualFold(r.headers["X-Elastic-Product"], "Elasticsearch") {
-				warning := "X-Elastic-Product header missing: not an Elasticsearch server (7.14+) — possibly a fork or an old version"
-				value["warning"] = warning
-				message = fmt.Sprintf("connection ok (%d ms, version %s, cluster %s; %s)", latency, root.Version.Number, root.ClusterName, warning)
-			}
-			return cli.RenderResult(cmd, &output.Result{
-				Value:   value,
-				Message: message,
-			}, meta(name, start, false))
+			return cli.RenderResult(cmd, result, meta(name, start, false))
 		},
 	}
+}
+
+func probeConnection(cmd *cobra.Command, cfg *Config, name string, conn Connection, start time.Time) (*output.Result, error) {
+	timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
+	if err != nil {
+		return nil, err
+	}
+	cl, err := newClient(cfg, conn, timeout)
+	if err != nil {
+		return nil, err
+	}
+	cl.read.Connection, cl.read.Stderr = name, cmd.ErrOrStderr()
+	// GET / is the root info endpoint: auth check + version probe.
+	r, err := cl.do(cmd.Context(), "GET", "/", nil)
+	if err != nil {
+		return nil, err
+	}
+	var root struct {
+		ClusterName string `json:"cluster_name"`
+		Version     struct {
+			Number string `json:"number"`
+		} `json:"version"`
+	}
+	_ = json.Unmarshal(r.body, &root)
+	latency := time.Since(start).Milliseconds()
+	value := map[string]any{
+		"ok":           true,
+		"latency_ms":   latency,
+		"version":      root.Version.Number,
+		"cluster_name": root.ClusterName,
+	}
+	message := fmt.Sprintf("connection ok (%d ms, elasticsearch %s, cluster %s)", latency, root.Version.Number, root.ClusterName)
+	// X-Elastic-Product is present on Elasticsearch 7.14+; its absence
+	// means a fork (e.g. OpenSearch) or a very old server — degrade to
+	// a warning instead of failing an otherwise healthy probe.
+	if !strings.EqualFold(r.headers["X-Elastic-Product"], "Elasticsearch") {
+		warning := "X-Elastic-Product header missing: not an Elasticsearch server (7.14+) — possibly a fork or an old version"
+		value["warning"] = warning
+		message = fmt.Sprintf("connection ok (%d ms, version %s, cluster %s; %s)", latency, root.Version.Number, root.ClusterName, warning)
+	}
+	return &output.Result{
+		Value:   value,
+		Message: message,
+	}, nil
 }
 
 func connNotFound(name string) *output.Error {

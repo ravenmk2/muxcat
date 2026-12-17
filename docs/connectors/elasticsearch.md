@@ -47,7 +47,7 @@ Elasticsearch connector 通过 Elasticsearch REST API 接入，实现为纯 `net
 
 | 命令 | 说明 |
 |---|---|
-| `es conn add <name> --url <u> [--username u] [--password p \| --apikey k] [--insecure-skip-verify] [--readonly] [--timeout 30s] [--set-default]` | 新增连接（同名创建 instance）。非 TTY 缺 `--url` 报 `MISSING_ARGUMENT`；TTY 缺参走 huh 表单补全。`--password`/`--apikey` 为明文凭据参数，使用时 stderr 警告；两者互斥 |
+| `es conn add <name> --url <u> [--username u] [--password p \| --apikey k] [--insecure-skip-verify] [--readonly] [--timeout 30s] [--set-default] [--skip-test]` | 默认通过 `conn test` 后才保存，`--skip-test` 仅跳过连接测试。非 TTY 缺 `--url` 报 `MISSING_ARGUMENT`；TTY 缺参走 huh 表单补全。`--password`/`--apikey` 为明文凭据参数，使用时 stderr 警告；两者互斥 |
 | `es conn set-passwd <name> [--password-stdin]` | 只更新本地密码，使用 API Key 的连接不支持此命令，默认掩码输入 |
 | `es conn set-apikey <name> [--apikey-stdin]` | 更新本地 API Key，使用 Basic 认证的连接不支持此命令 |
 | `es conn ls` | 列出连接（name / url / user / auth(basic\|apikey\|none) / tls / insecure / readonly / default 标记）；不回显任何凭据 |

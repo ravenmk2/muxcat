@@ -32,7 +32,7 @@ func TestLoginErrorOmitsBody(t *testing.T) {
 					_, _ = fmt.Fprint(w, tc.body)
 				}))
 				t.Cleanup(server.Close)
-				args := []string{kind, "conn", "add", name, "--url", server.URL, "--username", "guest", "--password", "topsecret"}
+				args := []string{kind, "conn", "add", name, "--skip-test", "--url", server.URL, "--username", "guest", "--password", "topsecret"}
 				if kind == "nacos" {
 					args = append(args, "--version", "3")
 				}
@@ -62,7 +62,7 @@ func TestRedisExecConfigRedaction(t *testing.T) {
 				}
 			}()
 			_, port, _ := net.SplitHostPort(listener.Addr().String())
-			localCommand(t, "", "redis", "conn", "add", "local", "--host", "127.0.0.1", "--port", port, "--readonly")
+			localCommand(t, "", "redis", "conn", "add", "local", "--skip-test", "--host", "127.0.0.1", "--port", port, "--readonly")
 			for _, mode := range []string{"plain", "json", "tsv", "table"} {
 				out := localCommand(t, "", "redis", "exec", "--output", mode, "cOnFiG", "gEt", "*")
 				if strings.Count(out, "***") != 1 || !strings.Contains(out, "masterauth") || !strings.Contains(out, "6379") {
