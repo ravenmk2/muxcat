@@ -10,8 +10,8 @@ require (
 	github.com/charmbracelet/lipgloss v1.1.0
 	github.com/charmbracelet/x/ansi v0.9.3
 	github.com/charmbracelet/x/term v0.2.1
-	github.com/eclipse/paho.golang v0.23.0
-	github.com/eclipse/paho.mqtt.golang v1.5.1
+	github.com/eclipse/paho.golang v0.24.0
+	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/go-sql-driver/mysql v1.10.2
 	github.com/gofrs/flock v0.13.0
 	github.com/gorilla/websocket v1.5.3
@@ -20,8 +20,8 @@ require (
 	github.com/mattn/go-sqlite3 v1.14.55
 	github.com/mochi-mqtt/server/v2 v2.7.9
 	github.com/muesli/termenv v0.16.0
-	github.com/rabbitmq/amqp091-go v1.15.0
-	github.com/rabbitmq/rabbitmq-amqp-go-client v1.4.0
+	github.com/rabbitmq/amqp091-go v1.17.0
+	github.com/rabbitmq/rabbitmq-amqp-go-client v1.10.1
 	github.com/redis/go-redis/v9 v9.22.0
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/spf13/cobra v1.10.2
