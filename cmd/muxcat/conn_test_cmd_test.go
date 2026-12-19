@@ -162,7 +162,11 @@ func TestBatchStalledHandshake(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer listener.Close()
+			t.Cleanup(func() {
+				if err := listener.Close(); err != nil {
+					t.Error(err)
+				}
+			})
 			addr := listener.Addr().String()
 			args := []string{kind, "conn", "add", "slow", "--skip-test"}
 			switch kind {
