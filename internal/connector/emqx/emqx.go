@@ -38,7 +38,7 @@ import (
 var masterKey = secret.MasterKey
 
 func init() {
-	connector.Register("emqx", New)
+	connector.Register("emqx", New, connector.Probes(store, queryTimeout, probeConnection))
 }
 
 // New builds the emqx connector's command tree.

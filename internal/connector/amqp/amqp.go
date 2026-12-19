@@ -30,7 +30,7 @@ import (
 var masterKey = secret.MasterKey
 
 func init() {
-	connector.Register("amqp", New)
+	connector.Register("amqp", New, connector.Probes(store, queryTimeout, probeConnection))
 }
 
 // New builds the amqp connector's command tree.
@@ -177,15 +177,16 @@ func openForCmd(cmd *cobra.Command, writeOp string) (*cmdEnv, error) {
 			return nil, err
 		}
 	}
-	return openForConn(cmd, cfg, name, conn)
+	conn.Vhost = vhostOf(cmd, conn)
+	return openForConn(cmd.Context(), cli.ProbeOptions(cmd), cfg, name, conn)
 }
 
-func openForConn(cmd *cobra.Command, cfg *Config, name string, conn Connection) (*cmdEnv, error) {
+func openForConn(ctx context.Context, opts connector.ProbeOptions, cfg *Config, name string, conn Connection) (*cmdEnv, error) {
 	inst, err := cfg.instanceOf(conn)
 	if err != nil {
 		return nil, err
 	}
-	timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
+	timeout, err := queryTimeout(conn, opts.Timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -195,15 +196,18 @@ func openForConn(cmd *cobra.Command, cfg *Config, name string, conn Connection) 
 			"tlsSkipVerify only makes sense with TLS; fix the url or remove tlsSkipVerify from "+FileName)
 	}
 	if conn.TLSSkipVerify {
-		_, _ = fmt.Fprintln(cmd.ErrOrStderr(),
+		_, _ = fmt.Fprintln(opts.Stderr,
 			"Warning: TLS certificate verification is disabled (tlsSkipVerify); the connection is not authenticated")
 	}
 	password, err := decryptPassword(conn)
 	if err != nil {
 		return nil, err
 	}
-	vhost := vhostOf(cmd, conn)
-	ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+	vhost := conn.Vhost
+	if vhost == "" {
+		vhost = "/"
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	s, err := openSession(ctx, inst, conn, vhost, password, timeout)
 	if err != nil {
 		cancel()

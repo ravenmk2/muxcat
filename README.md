@@ -69,6 +69,28 @@ The connection list omits endpoints and credentials. Doctor checks local
 references and credential decryption offline. The interactive browser
 shows connections and command flags without running backend commands.
 
+## Test connections
+
+```sh
+muxcat conn test
+muxcat conn test --connector redis --timeout 5s
+muxcat conn test --concurrency 8 --failed-only --json
+```
+
+This contacts all configured services, including non-default connections.
+Up to four checks run at once by default. Each connection's saved timeout
+takes precedence over `--timeout`. Use `--concurrency 1` for sequential checks.
+For a single connection, run `muxcat redis conn test local`.
+
+The report is sorted by connector and name. Any failure returns a nonzero
+exit code. JSON keeps the rows and `data.summary` even on failure.
+`--failed-only` and `--limit` affect the displayed rows only. A damaged
+configuration file counts as one failed check.
+
+Batch checks open existing SQLite files read-only, even with `ensureDb`.
+MQTT uses a fresh client ID to protect active sessions. If the broker
+requires a specific ID, verify it with `muxcat mqtt conn test local`.
+
 ## Stream query results
 
 MySQL, Postgres and SQLite support incremental output for result sets.

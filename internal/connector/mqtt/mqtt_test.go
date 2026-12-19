@@ -767,6 +767,18 @@ func TestClientIDFlagOverridesConnection(t *testing.T) {
 	}
 }
 
+func TestBatchClientIDIsolation(t *testing.T) {
+	setupEnv(t)
+	rec := &clientIDRecorder{}
+	addr := startBrokerWithHook(t, nil, rec)
+	addTestConn(t, "mqtt", "conn", "add", "local", "--url", "mqtt://"+addr, "--client-id", "fixed")
+	runJSON(t, "conn", "test")
+	runJSON(t, "mqtt", "conn", "test", "local")
+	if ids := rec.snapshot(); len(ids) != 2 || !strings.HasPrefix(ids[0], "muxcat-") || ids[1] != "fixed" {
+		t.Fatal("batch must use a random client ID and leave the configured ID intact")
+	}
+}
+
 func TestClientIDDefaultRandom(t *testing.T) {
 	setupEnv(t)
 	rec := &clientIDRecorder{}

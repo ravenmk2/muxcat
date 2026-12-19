@@ -62,6 +62,9 @@ func (t *tableRenderer) Render(w io.Writer, r *Result) error {
 		})
 	}
 	_, err := fmt.Fprintln(w, tbl)
+	if err == nil && r.TableFooter != "" {
+		_, err = fmt.Fprintln(w, r.TableFooter)
+	}
 	return err
 }
 

@@ -1,6 +1,7 @@
 package mqtt
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sort"
@@ -11,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
+	"github.com/ravenmk2/muxcat/internal/connector"
 	"github.com/ravenmk2/muxcat/internal/output"
 	"github.com/ravenmk2/muxcat/internal/secret"
 )
@@ -138,7 +140,7 @@ func newConnAddCmd() *cobra.Command {
 			}
 			if _, err := cli.AddConnection(cmd, store, name, inst, conn, func() (*output.Result, error) {
 				candidate := &Config{Instances: map[string]Instance{name: inst}}
-				return probeConnection(cmd, candidate, name, conn, start)
+				return probeConnection(cmd.Context(), cli.ProbeOptions(cmd), candidate, name, conn, start)
 			}); err != nil {
 				return err
 			}
@@ -367,7 +369,8 @@ func newConnTestCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			result, err := probeConnection(cmd, cfg, name, conn, start)
+			conn.ClientID = clientIDOf(cmd, conn)
+			result, err := probeConnection(cmd.Context(), cli.ProbeOptions(cmd), cfg, name, conn, start)
 			if err != nil {
 				return err
 			}
@@ -378,8 +381,12 @@ func newConnTestCmd() *cobra.Command {
 	return c
 }
 
-func probeConnection(cmd *cobra.Command, cfg *Config, name string, conn Connection, start time.Time) (*output.Result, error) {
-	env, err := openForConn(cmd, cfg, name, conn)
+func probeConnection(ctx context.Context, opts connector.ProbeOptions, cfg *Config, name string, conn Connection, start time.Time) (*output.Result, error) {
+	if opts.Batch {
+		// A fixed ID could disconnect a live client using the same ID.
+		conn.ClientID = ""
+	}
+	env, err := openForConn(ctx, opts, cfg, name, conn)
 	if err != nil {
 		return nil, err
 	}

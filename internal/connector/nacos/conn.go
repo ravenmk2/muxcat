@@ -1,6 +1,7 @@
 package nacos
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sort"
@@ -11,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
+	"github.com/ravenmk2/muxcat/internal/connector"
 	"github.com/ravenmk2/muxcat/internal/output"
 	"github.com/ravenmk2/muxcat/internal/secret"
 )
@@ -139,7 +141,7 @@ func newConnAddCmd() *cobra.Command {
 			}
 			if _, err := cli.AddConnection(cmd, store, name, inst, conn, func() (*output.Result, error) {
 				candidate := &Config{Instances: map[string]Instance{name: inst}}
-				return probeConnection(cmd, candidate, name, conn, start)
+				return probeConnection(cmd.Context(), cli.ProbeOptions(cmd), candidate, name, conn, start)
 			}); err != nil {
 				return err
 			}
@@ -354,7 +356,7 @@ access to the server version does not prevent anonymous connection tests.`,
 			if err != nil {
 				return err
 			}
-			result, err := probeConnection(cmd, cfg, name, conn, start)
+			result, err := probeConnection(cmd.Context(), cli.ProbeOptions(cmd), cfg, name, conn, start)
 			if err != nil {
 				return err
 			}
@@ -363,8 +365,8 @@ access to the server version does not prevent anonymous connection tests.`,
 	}
 }
 
-func probeConnection(cmd *cobra.Command, cfg *Config, name string, conn Connection, start time.Time) (*output.Result, error) {
-	timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
+func probeConnection(ctx context.Context, opts connector.ProbeOptions, cfg *Config, name string, conn Connection, start time.Time) (*output.Result, error) {
+	timeout, err := queryTimeout(conn, opts.Timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -372,13 +374,13 @@ func probeConnection(cmd *cobra.Command, cfg *Config, name string, conn Connecti
 	if err != nil {
 		return nil, err
 	}
-	cl.read.Connection, cl.read.Stderr = name, cmd.ErrOrStderr()
-	if err := cl.ensureReady(cmd.Context()); err != nil {
+	cl.read.Connection, cl.read.Stderr = name, opts.Stderr
+	if err := cl.ensureReady(ctx); err != nil {
 		return nil, err
 	}
 	// Auto-detection and login each confirm reachability. Without
 	// either, the state request is the only network operation.
-	serverVersion, err := cl.probeState(cmd.Context())
+	serverVersion, err := cl.probeState(ctx)
 	if err != nil && cl.versionPin != "auto" && !cl.hasCreds() {
 		return nil, err
 	}

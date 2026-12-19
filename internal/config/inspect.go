@@ -13,6 +13,20 @@ import (
 // Inspect reads an existing document for diagnostics or export. Missing files
 // are optional, but an unreadable document or dangling link must be reported.
 func Inspect(name string) (Doc, error) {
+	raw, err := inspectBytes(name)
+	if err != nil || raw == nil {
+		return nil, err
+	}
+	var doc Doc
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&doc); err != nil {
+		return nil, output.NewError(output.CodeConfigInvalid, "invalid "+name, "")
+	}
+	return doc, nil
+}
+
+func inspectBytes(name string) ([]byte, error) {
 	path, err := Path(name)
 	if err != nil {
 		return nil, err
@@ -27,11 +41,5 @@ func Inspect(name string) (Doc, error) {
 	if err := schema.Validate(name, raw); err != nil {
 		return nil, err
 	}
-	var doc Doc
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	if err := decoder.Decode(&doc); err != nil {
-		return nil, output.NewError(output.CodeConfigInvalid, "invalid "+name, "")
-	}
-	return doc, nil
+	return raw, nil
 }

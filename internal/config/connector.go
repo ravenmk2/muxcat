@@ -13,7 +13,9 @@ import (
 
 // Connector is the common on-disk layout. Endpoint and connection fields
 // remain typed and are owned by the connector.
-type Connector[I, C any] struct {
+// The structural alias lets each connector define its own Config type
+// with methods and still share the generic snapshot reader.
+type Connector[I, C any] = struct {
 	Version           int          `json:"version"`
 	Instances         map[string]I `json:"instances,omitempty"`
 	Connections       map[string]C `json:"connections,omitempty"`
@@ -29,6 +31,30 @@ type Store[I, C any] struct {
 
 func (s Store[I, C]) Load() (*Connector[I, C], error) {
 	return s.load(nil)
+}
+
+// Inspect validates and decodes the same bytes for all probes of this type.
+// An absent file has no connections.
+func (s Store[I, C]) Inspect() (*Connector[I, C], error) {
+	data, err := inspectBytes(s.File)
+	if err != nil || data == nil {
+		return nil, err
+	}
+	// Like conn ls, only use the exact keys validated by the schema.
+	// A struct decoder also accepts unrelated custom fields like "Connections".
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, err
+	}
+	var cfg Connector[I, C]
+	for key, dst := range map[string]any{"instances": &cfg.Instances, "connections": &cfg.Connections} {
+		if raw, ok := fields[key]; ok {
+			if err := json.Unmarshal(raw, dst); err != nil {
+				return nil, output.NewError(output.CodeConfigInvalid, "invalid "+s.File, "")
+			}
+		}
+	}
+	return &cfg, nil
 }
 
 // Only writers need the extra top-level fields allowed by the schema.

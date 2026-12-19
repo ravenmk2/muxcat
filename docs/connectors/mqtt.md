@@ -49,6 +49,7 @@ mqtt connector 走 MQTT **wire 协议**（数据面），与 emqx connector（Ma
 - `conn set-passwd <name> [--password-stdin]` 更新本地保存的连接密码，不修改服务端账号。
 - `conn ls` 文本列 `name, url, protocol, username, readonly, default`。
 - `conn test <name>`：真实 dial + CONNACK，data `{ok, latency_ms, protocol, transport}` + Message。MQTT 的 CONNACK 不携带 broker product/version，故只报协议版本与传输方式。
+- 跨类型批量测试 `muxcat conn test` 始终使用随机临时客户端 ID，避免断开已有同 ID 会话。保存的 `clientId` 保持不变。如果 broker 绑定固定 ID 做认证，请用 `muxcat mqtt conn test <name>` 复核，并先确认该 ID 未被占用。
 
 ### pub
 

@@ -4,7 +4,7 @@ muxcat 是一个面向基础设施后端的统一命令行客户端：以内置 
 
 ## 三层模型
 
-- **Connector（类型）**：一种基础设施后端的实现，如 `sqlite`。每个 connector 注册到 `internal/connector` 的注册表（名字 → cobra 命令树工厂），root 组装时遍历挂载为 `muxcat <name>` 子命令。
+- **Connector（类型）**：一种基础设施后端的实现，如 `sqlite`。每个 connector 向 `internal/connector` 注册命令树和连接探测工厂，root 组装时遍历挂载为 `muxcat <name>` 子命令。
 - **Instance（端点）**：一个具体的数据库端点，如某个 SQLite 文件路径。
 - **Connection（会话，用户面缩写 `conn`）**：一条指向 instance 的使用配置（只读、超时等），是命令 `-c/--conn` 选择的对象。
 
@@ -25,6 +25,17 @@ muxcat 是一个面向基础设施后端的统一命令行客户端：以内置 
 - 测试失败时保留错误码，不输出可能含凭据的服务端原文，不写入连接配置，也不切换默认连接。成功只输出新增结果，不额外输出测试结果。
 - 离线配置可用 `--skip-test` 跳过本次连接测试。名称、必填项、参数格式和凭据加密要求仍然生效。此选项不写入配置，之后可用 `conn test <name>` 验证。
 - 缺参触发的 TTY 表单会询问是否在保存前测试，默认选“是”。显式传入 `--skip-test` 或 `--skip-test=false` 时遵循参数并略过该问题。独立的 `muxcat tui` 只展示命令和选项，不运行测试。
+
+## 批量连接测试
+
+`muxcat conn test` 测试所有已配置的连接，包括非默认连接和添加时选择 `--skip-test` 的连接。该命令会访问远端服务。仅做离线检查时使用 `muxcat doctor`。
+
+- `--connector redis` 只读取并测试指定类型，类型名以 `muxcat connector ls` 为准。未知类型、非正并发数和显式 `-c/--conn` 在探测前报错，退出码为 2。单条测试使用 `muxcat <connector> conn test <name>`。
+- 每种类型读取一次配置，按 Schema 校验后生成只读快照。文件不存在时跳过，文件不可读或无效时记一条 `CONFIG_INVALID`，名称、实例和延迟留空。缺失实例等单条错误只影响对应连接。空配置正常返回空表。
+- `--concurrency` 默认 4，设为 1 时串行。每条探测的超时依次取连接配置、`--timeout`、`props.defaults.timeout`、30 秒。计时从任务开始执行算起，不含排队时间。Ctrl+C 停止派发并取消在途探测，未完成的条目标为 `CANCELED`，计入失败。
+- 各 Connector 复用单条测试的握手、认证和协议检查，只向汇总层提供状态。批量结果不显示端点、账号、凭据、服务端原文或驱动诊断。SQLite 文件以只读方式打开，缺失时即使配置了 `ensureDb` 也不建库。MQTT 使用随机临时客户端 ID，避免断开同 ID 的会话。
+- 结果按类型、名称排序，列为 `connector, name, instance, status, latency_ms, detail`。成功为 `OK`，失败为错误码和固定说明。table 另显示统计与总耗时。JSON 的 `data` 包含 `columns`、`rows` 和 `summary`（`total`、`passed`、`failed`）。先按 `--failed-only` 筛选，再应用 `--limit` 和 `meta.truncated`，均不影响探测范围、统计和退出码。
+- 任一失败通过 `RenderPartial` 返回结果。排序后第一个失败项决定顶层错误码和退出码，取消对应 `GENERAL`。例如 `muxcat conn test --failed-only --json` 即使返回非零退出码，仍可读取完整统计。
 
 ## 本地检查与交互
 

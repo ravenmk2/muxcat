@@ -19,7 +19,7 @@ import (
 )
 
 func init() {
-	connector.Register("sqlite", New)
+	connector.Register("sqlite", New, connector.Probes(store, queryTimeout, probeConnection))
 }
 
 // New builds the sqlite connector's command tree.

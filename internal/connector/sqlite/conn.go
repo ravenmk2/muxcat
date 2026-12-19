@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
+	"github.com/ravenmk2/muxcat/internal/connector"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
@@ -96,7 +97,7 @@ defer opening it. Choose a different name if the instance is still in use.`,
 			conn := Connection{Instance: name, Readonly: readonly, Timeout: timeout}
 			if _, err := cli.AddConnection(cmd, store, name, inst, conn, func() (*output.Result, error) {
 				candidate := &Config{Instances: map[string]Instance{name: inst}}
-				return probeConnection(cmd, candidate, name, conn, start)
+				return probeConnection(cmd.Context(), cli.ProbeOptions(cmd), candidate, name, conn, start)
 			}); err != nil {
 				return err
 			}
@@ -286,7 +287,7 @@ func newConnTestCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			result, err := probeConnection(cmd, cfg, name, conn, start)
+			result, err := probeConnection(cmd.Context(), cli.ProbeOptions(cmd), cfg, name, conn, start)
 			if err != nil {
 				return err
 			}
@@ -295,13 +296,26 @@ func newConnTestCmd() *cobra.Command {
 	}
 }
 
-func probeConnection(cmd *cobra.Command, cfg *Config, name string, conn Connection, start time.Time) (*output.Result, error) {
-	timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
+func probeConnection(ctx context.Context, opts connector.ProbeOptions, cfg *Config, name string, conn Connection, start time.Time) (*output.Result, error) {
+	timeout, err := queryTimeout(conn, opts.Timeout)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	if opts.Batch {
+		// Use mode=ro at open time, even when ensureDb permits creation.
+		path, err := cfg.instancePath(conn)
+		if err != nil {
+			return nil, err
+		}
+		if path != ":memory:" {
+			if _, err := os.Stat(path); err != nil {
+				return nil, output.NewError(output.CodeConnectFailed, "database file unavailable", "")
+			}
+			conn.Readonly = true
+		}
+	}
 	db, _, err := openDB(ctx, cfg, conn)
 	if err != nil {
 		return nil, err

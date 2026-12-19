@@ -31,6 +31,7 @@ type Result struct {
 	JSONData    any
 	Value       any
 	Message     string
+	TableFooter string // optional summary, shown only below a table
 	Bare        bool
 	Syntax      string
 	CellStyle   *CellStyle

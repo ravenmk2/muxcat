@@ -27,7 +27,7 @@ import (
 var masterKey = secret.MasterKey
 
 func init() {
-	connector.Register("postgres", New)
+	connector.Register("postgres", New, connector.Probes(store, queryTimeout, probeConnection))
 }
 
 // New builds the postgres connector's command tree.

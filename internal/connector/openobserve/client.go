@@ -31,7 +31,7 @@ import (
 var masterKey = secret.MasterKey
 
 func init() {
-	connector.Register("openobserve", New)
+	connector.Register("openobserve", New, connector.Probes(store, queryTimeout, probeConnection))
 }
 
 // New builds the openobserve connector's command tree.

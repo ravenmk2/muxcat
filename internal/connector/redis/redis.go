@@ -28,7 +28,7 @@ func init() {
 	// Silence the driver's internal pool/dial logging; connection failures
 	// surface as structured errors instead of stderr log lines.
 	goredis.SetLogger(discardLogger{})
-	connector.Register("redis", New)
+	connector.Register("redis", New, connector.Probes(store, queryTimeout, probeConnection))
 }
 
 // discardLogger implements go-redis's internal.Logging by dropping messages.
@@ -135,7 +135,12 @@ func openClient(ctx context.Context, cfg *Config, conn Connection) (*goredis.Cli
 	if err != nil {
 		return nil, err
 	}
+	// Include the initial handshake and reads in the context deadline.
+	opts.ContextTimeoutEnabled = true
 	client := goredis.NewClient(opts)
+	// The socket deadline alone does not interrupt a pending handshake on Ctrl+C.
+	stop := context.AfterFunc(ctx, func() { _ = client.Close() })
+	defer stop()
 	if err := client.Ping(ctx).Err(); err != nil {
 		if isNoPerm(err) {
 			// A NOPERM PING still proves TCP + AUTH succeeded;

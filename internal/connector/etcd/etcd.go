@@ -36,7 +36,7 @@ func init() {
 	// Silence gRPC's internal logging; connection failures surface as
 	// structured errors instead of stderr log lines.
 	grpclog.SetLoggerV2(grpclog.NewLoggerV2(io.Discard, io.Discard, io.Discard))
-	connector.Register("etcd", New)
+	connector.Register("etcd", New, connector.Probes(store, queryTimeout, probeConnection))
 }
 
 // New builds the etcd connector's command tree.

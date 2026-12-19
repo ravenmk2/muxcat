@@ -33,7 +33,7 @@ import (
 var masterKey = secret.MasterKey
 
 func init() {
-	connector.Register("rabbitmq", New)
+	connector.Register("rabbitmq", New, connector.Probes(store, queryTimeout, probeConnection))
 }
 
 // New builds the rabbitmq connector's command tree.

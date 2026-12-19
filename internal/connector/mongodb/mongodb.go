@@ -24,7 +24,7 @@ import (
 var masterKey = secret.MasterKey
 
 func init() {
-	connector.Register("mongodb", New)
+	connector.Register("mongodb", New, connector.Probes(store, queryTimeout, probeConnection))
 }
 
 // New builds the mongodb connector's command tree.

@@ -85,6 +85,8 @@ muxcat sqlite query "BEGIN; INSERT INTO tasks(id) VALUES (1); INSERT INTO tasks(
 
 ## 隐式建库防护（ensureDb）
 
+跨类型批量测试 `muxcat conn test` 以 `mode=ro` 打开文件。即使设置了 `ensureDb`，文件缺失时也返回 `CONNECT_FAILED`，不会创建数据库。`:memory:` 仍可正常测试。需要按原配置建库时使用 `muxcat sqlite conn test <name>`。
+
 SQLite 原生行为是打开不存在的文件时静默创建空库，路径打错字就会留下一个意外的新文件。muxcat 默认禁止：
 
 - `conn add`：path 非 `:memory:` 且文件不存在时，未带 `--ensure-db` 报 `CONFIG_INVALID`（hint: "pass --ensure-db to create it on first use"）。

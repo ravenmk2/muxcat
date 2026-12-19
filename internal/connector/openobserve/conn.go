@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
+	"github.com/ravenmk2/muxcat/internal/connector"
 	"github.com/ravenmk2/muxcat/internal/output"
 	"github.com/ravenmk2/muxcat/internal/secret"
 )
@@ -130,7 +131,7 @@ func newConnAddCmd() *cobra.Command {
 			}
 			if _, err := cli.AddConnection(cmd, store, name, inst, conn, func() (*output.Result, error) {
 				candidate := &Config{Instances: map[string]Instance{name: inst}}
-				return probeConnection(cmd, candidate, name, conn, start)
+				return probeConnection(cmd.Context(), cli.ProbeOptions(cmd), candidate, name, conn, start)
 			}); err != nil {
 				return err
 			}
@@ -339,7 +340,7 @@ func newConnTestCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			result, err := probeConnection(cmd, cfg, name, conn, start)
+			result, err := probeConnection(cmd.Context(), cli.ProbeOptions(cmd), cfg, name, conn, start)
 			if err != nil {
 				return err
 			}
@@ -348,8 +349,8 @@ func newConnTestCmd() *cobra.Command {
 	}
 }
 
-func probeConnection(cmd *cobra.Command, cfg *Config, name string, conn Connection, start time.Time) (*output.Result, error) {
-	timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
+func probeConnection(ctx context.Context, opts connector.ProbeOptions, cfg *Config, name string, conn Connection, start time.Time) (*output.Result, error) {
+	timeout, err := queryTimeout(conn, opts.Timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -357,18 +358,18 @@ func probeConnection(cmd *cobra.Command, cfg *Config, name string, conn Connecti
 	if err != nil {
 		return nil, err
 	}
-	cl.read.Connection, cl.read.Stderr = name, cmd.ErrOrStderr()
+	cl.read.Connection, cl.read.Stderr = name, opts.Stderr
 	// Auth check: the lightest authenticated endpoint.
-	if _, err := cl.do(cmd.Context(), "GET", "/api/"+url.PathEscape(conn.org())+"/streams?type=logs&fetchSchema=false", nil); err != nil {
+	if _, err := cl.do(ctx, "GET", "/api/"+url.PathEscape(conn.org())+"/streams?type=logs&fetchSchema=false", nil); err != nil {
 		return nil, err
 	}
 	// Version is best-effort: GET /version on older servers, the
 	// _meta org's node list on newer ones; an unavailable version
 	// must not fail an otherwise healthy test.
 	version, note := "", ""
-	if vr, verr := cl.do(cmd.Context(), "GET", "/version", nil); verr == nil {
+	if vr, verr := cl.do(ctx, "GET", "/version", nil); verr == nil {
 		version = truncate(strings.TrimSpace(string(vr.body)), 64)
-	} else if version = clusterVersion(cmd.Context(), cl); version == "" {
+	} else if version = clusterVersion(ctx, cl); version == "" {
 		note = "version endpoint unavailable"
 	}
 	latency := time.Since(start).Milliseconds()

@@ -17,7 +17,7 @@ type clientV3 struct {
 	timeout  time.Duration
 }
 
-func dialV3(_ context.Context, inst Instance, conn Connection, password string, timeout time.Duration) (Client, error) {
+func dialV3(ctx context.Context, inst Instance, conn Connection, password string, timeout time.Duration) (Client, error) {
 	done := make(chan struct{})
 	opts := mqttv3.NewClientOptions().
 		AddBroker(brokerURL(inst)).
@@ -34,8 +34,14 @@ func dialV3(_ context.Context, inst Instance, conn Connection, password string, 
 	}
 	c := mqttv3.NewClient(opts)
 	token := c.Connect()
-	if err := waitToken(token, timeout); err != nil {
-		return nil, classifyDialV3(err, password)
+	select {
+	case <-ctx.Done():
+		c.Disconnect(0)
+		return nil, classifyDialV3(ctx.Err(), password)
+	case <-token.Done():
+		if err := token.Error(); err != nil {
+			return nil, classifyDialV3(err, password)
+		}
 	}
 	return &clientV3{c: c, done: done, password: password, timeout: timeout}, nil
 }

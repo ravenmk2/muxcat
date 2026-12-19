@@ -3,6 +3,7 @@ package amqp
 import (
 	"context"
 	"fmt"
+	"net"
 	"time"
 
 	amqp091 "github.com/rabbitmq/amqp091-go"
@@ -22,7 +23,17 @@ type session091 struct {
 func dial091(ctx context.Context, inst Instance, conn Connection, vhost, password string, timeout time.Duration) (Session, error) {
 	uri := dialURI(inst, conn, vhost, password)
 	cfg := amqp091.Config{
-		Dial:            amqp091.DefaultDial(timeout),
+		// The driver clears socket deadlines after the handshake. Keep the
+		// command context effective through channel setup and shutdown too.
+		Dial: func(network, addr string) (net.Conn, error) {
+			d := net.Dialer{Timeout: timeout}
+			socket, err := d.DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			context.AfterFunc(ctx, func() { _ = socket.Close() })
+			return socket, nil
+		},
 		TLSClientConfig: tlsConfig(inst, conn),
 		Properties: amqp091.Table{
 			"product": "muxcat",

@@ -72,6 +72,7 @@ Getting started (three steps):
   3. Pick another conn: muxcat redis get mykey -c other
 
 Inspect local connections with muxcat conn ls or muxcat tui.
+Test configured connections with muxcat conn test.
 Run muxcat doctor for offline configuration and credential checks.
 
 Every level explains itself: muxcat <connector> --help,

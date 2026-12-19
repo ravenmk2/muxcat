@@ -1,6 +1,5 @@
-// Package connector maintains the connector registry: name → cobra command
-// tree factory. Each connector implementation package registers itself in
-// init(); the root command mounts all registered connectors when assembled.
+// Package connector registers command trees and connection probes by name.
+// Each built-in connector registers both factories during initialization.
 package connector
 
 import (
@@ -12,15 +11,20 @@ import (
 // Factory builds the cobra command tree of a connector.
 type Factory func() *cobra.Command
 
-var factories = map[string]Factory{}
+type registration struct {
+	commands Factory
+	probes   ProbeFactory
+}
+
+var factories = map[string]registration{}
 
 // Register registers a connector. Registering the same name twice panics:
 // it is a programming error and should surface during development.
-func Register(name string, f Factory) {
+func Register(name string, f Factory, probes ProbeFactory) {
 	if _, dup := factories[name]; dup {
 		panic("connector: duplicate registration " + name)
 	}
-	factories[name] = f
+	factories[name] = registration{f, probes}
 }
 
 // Names returns the names of all registered connectors, sorted.
@@ -39,7 +43,7 @@ func Commands() []*cobra.Command {
 	names := Names()
 	cmds := make([]*cobra.Command, 0, len(names))
 	for _, name := range names {
-		cmds = append(cmds, factories[name]())
+		cmds = append(cmds, factories[name].commands())
 	}
 	return cmds
 }

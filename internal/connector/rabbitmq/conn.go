@@ -1,6 +1,7 @@
 package rabbitmq
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sort"
@@ -11,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/cli"
+	"github.com/ravenmk2/muxcat/internal/connector"
 	"github.com/ravenmk2/muxcat/internal/output"
 	"github.com/ravenmk2/muxcat/internal/secret"
 )
@@ -122,7 +124,7 @@ func newConnAddCmd() *cobra.Command {
 			}
 			if _, err := cli.AddConnection(cmd, store, name, inst, conn, func() (*output.Result, error) {
 				candidate := &Config{Instances: map[string]Instance{name: inst}}
-				return probeConnection(cmd, candidate, name, conn, start)
+				return probeConnection(cmd.Context(), cli.ProbeOptions(cmd), candidate, name, conn, start)
 			}); err != nil {
 				return err
 			}
@@ -327,7 +329,7 @@ func newConnTestCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			result, err := probeConnection(cmd, cfg, name, conn, start)
+			result, err := probeConnection(cmd.Context(), cli.ProbeOptions(cmd), cfg, name, conn, start)
 			if err != nil {
 				return err
 			}
@@ -336,8 +338,8 @@ func newConnTestCmd() *cobra.Command {
 	}
 }
 
-func probeConnection(cmd *cobra.Command, cfg *Config, name string, conn Connection, start time.Time) (*output.Result, error) {
-	timeout, err := queryTimeout(conn, cli.FlagTimeout(cmd))
+func probeConnection(ctx context.Context, opts connector.ProbeOptions, cfg *Config, name string, conn Connection, start time.Time) (*output.Result, error) {
+	timeout, err := queryTimeout(conn, opts.Timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -345,11 +347,11 @@ func probeConnection(cmd *cobra.Command, cfg *Config, name string, conn Connecti
 	if err != nil {
 		return nil, err
 	}
-	cl.read.Connection, cl.read.Stderr = name, cmd.ErrOrStderr()
+	cl.read.Connection, cl.read.Stderr = name, opts.Stderr
 	// Auth check: whoami reports the identity the credential maps
 	// to, which is the surest way to confirm it works.
 	user := conn.Username
-	if r, err := cl.do(cmd.Context(), "GET", "/api/whoami", nil); err != nil {
+	if r, err := cl.do(ctx, "GET", "/api/whoami", nil); err != nil {
 		return nil, err
 	} else if v, derr := decodeBody(r.body); derr == nil {
 		if m, ok := v.(map[string]any); ok {
@@ -361,7 +363,7 @@ func probeConnection(cmd *cobra.Command, cfg *Config, name string, conn Connecti
 	// Version probe: /api/overview carries rabbitmq_version and
 	// product_name on every supported release (3.8 through 4.x).
 	version, product := "", ""
-	if r, verr := cl.do(cmd.Context(), "GET", "/api/overview", nil); verr == nil {
+	if r, verr := cl.do(ctx, "GET", "/api/overview", nil); verr == nil {
 		if v, derr := decodeBody(r.body); derr == nil {
 			if m, ok := v.(map[string]any); ok {
 				version = str(m["rabbitmq_version"])

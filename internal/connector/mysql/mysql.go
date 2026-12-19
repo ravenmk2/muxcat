@@ -29,7 +29,7 @@ func init() {
 	// Silence the driver's stderr logging; connection failures surface as
 	// structured errors instead of stderr log lines.
 	_ = gomysql.SetLogger(new(gomysql.NopLogger))
-	connector.Register("mysql", New)
+	connector.Register("mysql", New, connector.Probes(store, queryTimeout, probeConnection))
 }
 
 // New builds the mysql connector's command tree.

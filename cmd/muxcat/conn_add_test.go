@@ -77,6 +77,14 @@ func TestConnAddRequiresSuccessfulProbe(t *testing.T) {
 			if _, err := os.Stat(path); err != nil {
 				t.Fatal(err)
 			}
+			before := attempts.Load()
+			root = cli.NewRoot("test")
+			root.SetOut(io.Discard)
+			root.SetErr(io.Discard)
+			root.SetArgs([]string{"conn", "test", "--connector", kind})
+			if err := root.Execute(); err == nil || attempts.Load() <= before {
+				t.Fatal("batch test did not attempt a real handshake")
+			}
 		})
 	}
 }

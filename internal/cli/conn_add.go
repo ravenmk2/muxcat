@@ -5,8 +5,14 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ravenmk2/muxcat/internal/config"
+	"github.com/ravenmk2/muxcat/internal/connector"
 	"github.com/ravenmk2/muxcat/internal/output"
 )
+
+// ProbeOptions preserves diagnostics for single-connection commands.
+func ProbeOptions(cmd *cobra.Command) connector.ProbeOptions {
+	return connector.ProbeOptions{Timeout: FlagTimeout(cmd), Stderr: cmd.ErrOrStderr()}
+}
 
 // AddConnFlags registers the save options shared by all conn add commands.
 func AddConnFlags(cmd *cobra.Command) {
@@ -44,15 +50,7 @@ func AddConnection[I, C any](
 			// Driver errors and server responses may echo supplied credentials.
 			failure := output.ToError(err)
 			code := failure.Code
-			message := "connection test failed"
-			switch code {
-			case output.CodeAuthFailed:
-				message = "authentication failed"
-			case output.CodeTimeout:
-				message = "connection test timed out"
-			case output.CodeConnectFailed:
-				message = "could not connect"
-			}
+			message := probeFailureMessage(code)
 			safe := output.NewError(code, message+". Connection was not saved.",
 				"check the connection settings or use --skip-test to save without testing")
 			safe.Meta = failure.Meta
@@ -60,4 +58,24 @@ func AddConnection[I, C any](
 		}
 	}
 	return store.Add(name, inst, conn, FlagBool(cmd, "set-default"))
+}
+
+// Never reuse driver errors, response bodies or hints as probe diagnostics.
+func probeFailureMessage(code string) string {
+	switch code {
+	case output.CodeAuthFailed:
+		return "authentication failed"
+	case output.CodeTimeout:
+		return "connection test timed out"
+	case output.CodeConnectFailed:
+		return "could not connect"
+	case output.CodeConfigInvalid:
+		return "invalid configuration"
+	case output.CodeKeyUnavailable:
+		return "master key unavailable"
+	case output.CodeQueryError:
+		return "connection probe failed"
+	default:
+		return "connection test failed"
+	}
 }

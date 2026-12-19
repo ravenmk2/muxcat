@@ -14,7 +14,7 @@ import (
 )
 
 func init() {
-	connector.Register("elasticsearch", New)
+	connector.Register("elasticsearch", New, connector.Probes(store, queryTimeout, probeConnection))
 }
 
 // New builds the elasticsearch connector's command tree.

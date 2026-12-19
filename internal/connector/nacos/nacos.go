@@ -34,7 +34,7 @@ import (
 var masterKey = secret.MasterKey
 
 func init() {
-	connector.Register("nacos", New)
+	connector.Register("nacos", New, connector.Probes(store, queryTimeout, probeConnection))
 }
 
 // New builds the nacos connector's command tree.

@@ -45,9 +45,11 @@ func listConnections() ([]connectionSummary, error) {
 }
 
 func newConnCmd() *cobra.Command {
-	group := &cobra.Command{Use: "conn", Short: "Inspect connections across connectors",
+	group := &cobra.Command{Use: "conn", Short: "List and test connections across connectors",
 		Long: `List locally configured connections with muxcat conn ls.
+Test them with muxcat conn test or muxcat conn test --connector redis.
 Use muxcat <connector> conn for changes or endpoint details.`}
+	group.AddCommand(newConnTestCmd())
 	group.AddCommand(&cobra.Command{
 		Use: "ls", Short: "List connection names, instance references and policies across connectors",
 		Args: cobra.NoArgs, Example: `  muxcat conn ls
