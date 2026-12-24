@@ -655,15 +655,19 @@ func newEngineInnodbStatusCmd() *cobra.Command {
 	}
 }
 
+const replicationHint = "MySQL requires REPLICATION CLIENT or the deprecated SUPER privilege even on readonly connections. Check the account with muxcat mysql grants."
+
 func newReplicationCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "replication",
-		Short: "Show replica status (curated fields, 8.0 naming)",
+		Short: "Show replica status (requires REPLICATION CLIENT or SUPER)",
 		Long: `Show replica status as curated fields with MySQL 8.0 naming (on 5.7
 the Master_*/Slave_* columns are mapped automatically). A server that
 is not replicating reports "not a replica". All replication channels are
 shown. For multiple channels JSON includes a channels array and keeps
-the first channel at the top level for compatibility.`,
+the first channel at the top level for compatibility.
+
+` + replicationHint,
 		Args: cobra.NoArgs,
 		Example: `  muxcat mysql replication
   muxcat mysql replication --json`,
@@ -679,7 +683,7 @@ the first channel at the top level for compatibility.`,
 					}
 				}
 				if err != nil {
-					return classifyErr(err, "query failed")
+					return classifyAdminErr(err, "query failed", replicationHint)
 				}
 				return cli.RenderResult(cmd, replicaResult(rows), meta(name, start, false))
 			})

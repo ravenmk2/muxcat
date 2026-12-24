@@ -12,6 +12,22 @@ const (
 	openObserve
 )
 
+// MySQLVerticalTerminator recognizes the mysql client's trailing \G outside
+// quoted text and comments. A final semicolon and comments are harmless.
+func MySQLVerticalTerminator(sql string) bool {
+	if !strings.Contains(sql, `\G`) {
+		return false
+	}
+	s := cteScanner{sql, MySQL}
+	for token := s.token(); token != ""; token = s.token() {
+		if token == `\` && strings.HasPrefix(s.text, "G") && s.token() == "G" {
+			tail := s.token()
+			return tail == "" || (tail == ";" && s.token() == "")
+		}
+	}
+	return false
+}
+
 // PostgresKeyword skips leading parentheses and nested SQL comments.
 func PostgresKeyword(sql string) string {
 	s := cteScanner{sql, Postgres}
@@ -147,7 +163,12 @@ func (s *cteScanner) token() string {
 		}
 		s.text = q[1:]
 		switch {
-		case strings.HasPrefix(q, "--") || s.dialect == MySQL && q[0] == '#':
+		case strings.HasPrefix(q, "--"), s.dialect == MySQL && q[0] == '#':
+			// In MySQL, -- needs a following space or control character.
+			// Otherwise the dashes may be operators, as in SELECT 1--2.
+			if s.dialect == MySQL && q[0] == '-' && len(q) > 2 && q[2] > ' ' && q[2] != 0x7f {
+				return "-"
+			}
 			_, s.text, _ = strings.Cut(q, "\n")
 		case strings.HasPrefix(q, "/*"):
 			s.text = q[2:]

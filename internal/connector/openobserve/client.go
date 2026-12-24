@@ -46,7 +46,8 @@ plain net/http client with no external driver.
 Quickstart:
   1. muxcat openobserve conn add local --url http://127.0.0.1:5080 --username root@example.com --set-default
   2. muxcat openobserve stream ls
-  3. muxcat openobserve query "SELECT * FROM app_logs" --last 15m
+  3. muxcat o2 fields app_logs
+  4. muxcat openobserve query "SELECT * FROM app_logs" --last 2h
 
 A connection carries the organization (org, default "default"),
 credentials (encrypted at rest, never echoed), and policies: readonly
@@ -61,6 +62,7 @@ request to pass any endpoint through.`,
 	c.AddCommand(
 		newConnCmd(),
 		newStreamCmd(),
+		newFieldsCmd(),
 		newQueryCmd(),
 		newIngestCmd(),
 		newRequestCmd(),
@@ -251,16 +253,17 @@ func classifyStatus(status int, body []byte) *output.Error {
 		return output.NewError(output.CodeAuthFailed, msg,
 			"check the username/password of the connection")
 	}
-	hint := ae.Hint
-	if len(ae.Suggestions) > 0 {
-		s := "suggestions: " + strings.Join(ae.Suggestions, ", ")
-		if hint != "" {
-			hint += "; " + s
-		} else {
-			hint = s
-		}
+	var hints []string
+	if ae.Hint != "" {
+		hints = append(hints, ae.Hint)
 	}
-	return output.NewError(output.CodeQueryError, msg, hint)
+	if len(ae.Suggestions) > 0 {
+		hints = append(hints, "suggestions: "+strings.Join(ae.Suggestions, ", "))
+	}
+	if ae.Code == 20004 {
+		hints = append(hints, "list field names and types with muxcat o2 fields <stream>")
+	}
+	return output.NewError(output.CodeQueryError, msg, strings.Join(hints, "; "))
 }
 
 func truncate(s string, n int) string {

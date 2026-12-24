@@ -25,6 +25,10 @@ func TestResolveMode(t *testing.T) {
 	}{
 		{"json flag wins over output flag", "tsv", "", true, true, ModeJSON},
 		{"flag beats default", "tsv", "json", false, true, ModeTSV},
+		{"markdown flag", "markdown", "json", false, true, ModeMarkdown},
+		{"md alias", "md", "", false, false, ModeMarkdown},
+		{"md default", "auto", "md", false, true, ModeMarkdown},
+		{"json overrides md", "md", "", true, false, ModeJSON},
 		{"default beats auto", "", "plain", false, true, ModePlain},
 		{"auto tty -> table", "", "", false, true, ModeTable},
 		{"auto non-tty -> plain", "", "", false, false, ModePlain},
@@ -203,8 +207,35 @@ func TestTableRendererSnapshot(t *testing.T) {
 	}
 }
 
+func TestRenderMarkdown(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		res  Result
+		want string
+	}{
+		{"rows", *tableResult(), "### Row 1\n\n- **name**: alice\n- **age**: 30\n\n### Row 2\n\n- **name**: bob\n- **age**:\n"},
+		{"empty", Result{Columns: []string{"id"}}, "*No rows.*\n"},
+		{"identifiers", Result{Columns: []string{"field_name", "_timestamp"}, Rows: [][]any{{"request_path", "_emphasis_"}}},
+			"### Row 1\n\n- **field_name**: request_path\n- **_timestamp**: \\_emphasis\\_\n"},
+		{"map", Result{Value: map[string]any{"b": 2, "a": 1}}, "### Row 1\n\n- **a**: 1\n- **b**: 2\n"},
+		{"bare", Result{Value: map[string]any{"value": "raw*"}, Bare: true}, "raw*\n"},
+		{"typed cells", Result{
+			Columns: []string{"a", "a", "a"}, ColumnTypes: []string{"INT", "TEXT", "BLOB"},
+			Rows: [][]any{{nil, "", []byte{1, 255}}}, CellStyle: &CellStyle{NullText: "NULL", BinaryHex: true},
+		}, "### Row 1\n\n- **a**: NULL\n- **a**:\n- **a**: 0x01FF\n"},
+		{"escape", Result{Columns: []string{"*x*\n#y", "log", "end"},
+			Rows: [][]any{{"[link](x) <b>&", "one\r\n### Row 2\n```", "ok"}}},
+			"### Row 1\n\n- **\\*x\\*<br>#y**: \\[link\\](x) &lt;b&gt;&amp;\n- **log**:\n\n      one\n      ### Row 2\n      ```\n\n- **end**: ok\n"},
+	} {
+		var buf bytes.Buffer
+		if err := NewRenderer(ModeMarkdown, true).Render(&buf, &tc.res); err != nil || buf.String() != tc.want {
+			t.Errorf("%s: got %q, %v, want %q", tc.name, buf.String(), err, tc.want)
+		}
+	}
+}
+
 func TestRenderFallbackMessage(t *testing.T) {
-	for _, mode := range []Mode{ModeTSV, ModePlain, ModeTable} {
+	for _, mode := range []Mode{ModeTSV, ModePlain, ModeTable, ModeMarkdown} {
 		var buf bytes.Buffer
 		if err := NewRenderer(mode, false).Render(&buf, &Result{Message: "done"}); err != nil {
 			t.Fatalf("%s: %v", mode, err)

@@ -52,7 +52,7 @@ MySQL connector（MySQL 5.7+ / 8.x），基于纯 Go 驱动 `github.com/go-sql-d
 | `mysql users` | 列出 `mysql.user` 账号（需要其 SELECT 权限） |
 | `mysql grants [user@host]` | 查看授权；无参为当前账号 |
 | `mysql engine innodb status` | InnoDB monitor 报告全文 |
-| `mysql replication` | 复制状态精选字段（8.0 命名，5.7 自动回退映射） |
+| `mysql replication` | 复制状态精选字段（8.0 命名，5.7 自动回退映射），需要 `REPLICATION CLIENT` 或 `SUPER` 权限 |
 
 ### query 的 SQL 输入来源
 
@@ -64,6 +64,8 @@ MySQL connector（MySQL 5.7+ / 8.x），基于纯 Go 驱动 `github.com/go-sql-d
 4. 位置参数与 `--file` 同时出现 → `MISSING_ARGUMENT`
 
 文件/stdin 读到的文本与内联 SQL 走同一条分流路径。**单语句限制**：`multiStatements` 未启用，多语句脚本由服务端报错（通常是 1064 语法错误）并归类 `QUERY_ERROR`。
+
+查看宽表或建表语句时可用 `muxcat mysql query "SHOW CREATE TABLE users" --output markdown`（简写 `--output md`），按记录纵向展示。SQL 末尾的 `\G` 是 mysql 客户端命令。`mysql query` 在连接前返回 `UNSUPPORTED_OPERATION` 并提示移除它、改用输出参数。引号或注释中的 `\G` 不触发提示。
 
 ### query 流式输出
 
@@ -104,8 +106,8 @@ MySQL connector（MySQL 5.7+ / 8.x），基于纯 Go 驱动 `github.com/go-sql-d
 
 - 服务端按会话时区发送墙钟时间。有效日期按原有 UTC 标签输出，文本模式保留墙钟数字。零日期、不完整日期和无效日历日期（如 `0000-00-00`、`2024-00-00`）在所有模式中保留服务端原文。
 - 二进制恒为 hex（不提供开关）：官方 cli 默认直出原始字节对管道不友好，hex 是其 `--binary-as-hex` 推荐语义；同时修复了非 UTF-8 二进制在 JSON 中变 `\ufffd` 的损坏问题。
-- 彩色着色作用于 table 与 plain 两种文本模式（颜色开启时：TTY auto，或显式 `--output` 强制）；tsv/json 永不着色，面向管道与机器处理。
-- table 模式在表格总宽超过终端宽度时从最宽列开始压缩单元格（ANSI 感知截断 + `…` 尾缀，列下限不小于列名宽度与 8）；纯展示层行为，不改数据，`meta.truncated` 仍只表示 `--limit` 行截断。plain/tsv/json 一律不截断。
+- 彩色着色作用于 table 与 plain 两种文本模式（颜色开启时：TTY auto，或显式 `--output` 强制）；tsv、Markdown 和 JSON 永不着色。
+- table 模式在表格总宽超过终端宽度时从最宽列开始压缩单元格（ANSI 感知截断 + `…` 尾缀，列下限不小于列名宽度与 8）；纯展示层行为，不改数据，`meta.truncated` 仍只表示 `--limit` 行截断。plain/tsv/markdown/json 一律不截断。
 
 ## execute 与 query 的分工
 
@@ -166,9 +168,9 @@ MySQL connector（MySQL 5.7+ / 8.x），基于纯 Go 驱动 `github.com/go-sql-d
 
 - `SHOW REPLICA STATUS`；语法不支持（1064，如 MySQL 5.7 / 老 MariaDB）自动回退 `SHOW SLAVE STATUS`。
 - 空结果（非复制实例）→ `Message: "not a replica"` + JSON `{"replica": null}`（ok:true）。
-- 有结果时输出 `channel_name, source_host, source_port, source_user, replica_io_running, replica_sql_running, seconds_behind_source, retrieved_gtid_set, executed_gtid_set, last_error`，5.7 的 `Master_*`/`Slave_*` 自动映射为 8.0 字段名。plain、tsv 和 JSON 保留完整 GTID 集合。
+- 有结果时输出 `channel_name, source_host, source_port, source_user, replica_io_running, replica_sql_running, seconds_behind_source, retrieved_gtid_set, executed_gtid_set, last_error`，5.7 的 `Master_*`/`Slave_*` 自动映射为 8.0 字段名。plain、tsv、Markdown 和 JSON 保留完整 GTID 集合。
 - 多通道复制按服务端顺序每通道一行，JSON 保留第一个通道的顶层字段，并在 `channels` 数组中提供全部通道。
-- 复制通道的完整排障信息需要相应权限（如 `REPLICATION CLIENT`）。
+- MySQL 要求账号具有 `REPLICATION CLIENT` 或已弃用的 `SUPER` 权限。muxcat 的 `readonly` 标记不影响服务端授权。权限不足（1142 / 1227）仍返回 `QUERY_ERROR`，提示使用 `muxcat mysql grants` 检查当前账号。只有成功查询且结果为空时才报告 `not a replica`。
 
 ## readonly 双保险
 

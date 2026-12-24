@@ -60,6 +60,21 @@ func TestFailureMode(t *testing.T) {
 	}
 }
 
+func TestMarkdownDefault(t *testing.T) {
+	t.Setenv("MUXCAT_HOME", t.TempDir())
+	for _, mode := range []string{"md", "markdown"} {
+		runConfig(t, "", "set", "defaults.output", mode)
+		code, out, stderr := invoke(t, "config", "get", "defaults")
+		if code != 0 || stderr != "" || !strings.Contains(out, "- **output**: "+mode) {
+			t.Fatalf("default %s: code %d, %q, %q", mode, code, out, stderr)
+		}
+		code, out, stderr = invoke(t, "config", "get", "defaults", "--json")
+		if code != 0 || stderr != "" || !json.Valid([]byte(out)) {
+			t.Fatal("--json should override Markdown")
+		}
+	}
+}
+
 func TestConfigValidationEnvelope(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("MUXCAT_HOME", dir)
@@ -67,7 +82,7 @@ func TestConfigValidationEnvelope(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"version":1,"connections":{"demo":{"instance":"demo","password":"s3cret"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"json", "plain", "table", "tsv"} {
+	for _, mode := range []string{"json", "plain", "table", "tsv", "md", "markdown"} {
 		code, out, stderr := invoke(t, "config", "validate", path, "--output", mode)
 		if code != output.ExitUsage || strings.Contains(out+stderr, "s3cret") {
 			t.Fatal("invalid credential accepted or echoed")

@@ -339,6 +339,25 @@ func TestStreamLsAndSchema(t *testing.T) {
 	}
 }
 
+func TestFieldsShortcut(t *testing.T) {
+	setupEnv(t)
+	s := newO2Server(t)
+	s.addConn(t, "local", "--password", "s3cret")
+	for _, mode := range []string{"md", "markdown"} {
+		out, err := runMuxcat(t, "o2", "fields", "app", "--limit", "1", "--output", mode)
+		if err != nil || !strings.Contains(out, "- **name**: _timestamp\n- **type**: Int64") || strings.Contains(out, "Utf8") || strings.Contains(out, "s3cret") {
+			t.Fatal("unexpected fields output or exposed credential")
+		}
+	}
+	env := runJSON(t, "o2", "fields", "app", "--limit", "1")
+	if len(env["data"].(map[string]any)["schema"].([]any)) != 2 {
+		t.Fatal("fields must retain complete schema in JSON")
+	}
+	if _, err := runMuxcat(t, "o2", "fields", "app", "--type", "bad"); output.ToError(err).Code != output.CodeConfigInvalid {
+		t.Fatal("invalid stream type accepted")
+	}
+}
+
 func TestSearchTextAndJSON(t *testing.T) {
 	setupEnv(t)
 	s := newO2Server(t)
@@ -402,10 +421,23 @@ func TestSearchTimeFlags(t *testing.T) {
 	if output.ToError(err).Code != output.CodeMissingArgument {
 		t.Fatalf("mutual exclusion code = %v", output.ToError(err))
 	}
-	// Invalid --last enum value.
-	_, err = runMuxcat(t, "o2", "query", "SELECT * FROM app", "--last", "42m")
-	if output.ToError(err).Code != output.CodeConfigInvalid {
-		t.Fatalf("invalid --last code = %v", output.ToError(err))
+	for window, want := range map[string]time.Duration{
+		"2h": 2 * time.Hour, "42m": 42 * time.Minute, "1h30m": 90 * time.Minute,
+		"3d": 72 * time.Hour, "7d": 168 * time.Hour, "1us": time.Microsecond,
+	} {
+		if _, err := runMuxcat(t, "o2", "query", "SELECT * FROM app", "--last", window); err != nil {
+			t.Fatal(err)
+		}
+		q = s.lastSearchBody()["query"].(map[string]any)
+		if diff := int64(q["end_time"].(float64)) - int64(q["start_time"].(float64)); diff != want.Microseconds() {
+			t.Fatalf("--last %s window = %d µs", window, diff)
+		}
+	}
+	for _, bad := range []string{"", "0", "-1h", "999ns", "1.5d", "0d", "-3d", "106752d", "999999999999999999999d", "1x"} {
+		_, err = runMuxcat(t, "o2", "query", "SELECT * FROM app", "--last", bad)
+		if err == nil || output.ToError(err).Code != output.CodeConfigInvalid {
+			t.Fatalf("--last %q: %v", bad, err)
+		}
 	}
 	// Explicit absolute window (microseconds).
 	_, err = runMuxcat(t, "o2", "query", "SELECT * FROM app",
@@ -489,8 +521,14 @@ func TestSearchErrorMapping(t *testing.T) {
 	if e.Code != output.CodeQueryError {
 		t.Fatalf("code = %v, want %s", e, output.CodeQueryError)
 	}
-	if !strings.Contains(e.Hint, "service") {
+	if !strings.Contains(e.Hint, "service") || !strings.Contains(e.Hint, "muxcat o2 fields <stream>") {
 		t.Fatalf("hint lost suggestions: %q", e.Hint)
+	}
+	if got := classifyStatus(400, []byte(`{"code":20004,"hint":"check spelling"}`)); !strings.Contains(got.Hint, "check spelling") || !strings.Contains(got.Hint, "o2 fields") {
+		t.Fatal("missing server hint or fields command")
+	}
+	if got := classifyStatus(400, []byte(`{"code":20005,"hint":"check function"}`)); got.Hint != "check function" {
+		t.Fatal("unexpected fields hint for a function error")
 	}
 	if got := output.ExitCode(e); got != output.ExitExec {
 		t.Fatalf("exit = %d, want %d", got, output.ExitExec)
@@ -692,6 +730,15 @@ func TestQueryValues(t *testing.T) {
 		t.Fatalf("default window = %d µs, want 1h", diff-st)
 	}
 
+	if _, err := runMuxcat(t, "o2", "query", "values", "app", "--fields", "level", "--last", "2h"); err != nil {
+		t.Fatal(err)
+	}
+	q, _ = url.ParseQuery(s.lastValuesQuery())
+	end, _ := strconv.ParseInt(q.Get("end_time"), 10, 64)
+	start, _ := strconv.ParseInt(q.Get("start_time"), 10, 64)
+	if end-start != (2 * time.Hour).Microseconds() {
+		t.Fatal("values did not use the requested window")
+	}
 	// --fields is required.
 	if _, err := runMuxcat(t, "o2", "query", "values", "app"); output.ToError(err).Code != output.CodeMissingArgument {
 		t.Fatalf("missing --fields code = %v", output.ToError(err))

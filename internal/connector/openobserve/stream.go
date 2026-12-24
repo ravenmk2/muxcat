@@ -130,6 +130,17 @@ func newStreamLsCmd() *cobra.Command {
 	return c
 }
 
+func newFieldsCmd() *cobra.Command {
+	c := newStreamSchemaCmd()
+	c.Use = "fields <stream>"
+	c.Short = "List field names and types (shortcut for stream schema)"
+	c.Args = cli.ExactArgs(1, "<stream>", "stream")
+	c.Example = `  muxcat o2 fields app_logs
+  muxcat o2 fields app_logs --json
+  muxcat o2 fields app_traces --type traces`
+	return c
+}
+
 func newStreamSchemaCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "schema <name>",

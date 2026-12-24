@@ -68,6 +68,9 @@ statement leading with SELECT/SHOW/DESC/DESCRIBE/EXPLAIN/VALUES/TABLE
 returns a result set. For WITH, the outer statement determines the
 result. Writes report rows_affected.
 
+For vertical results use --output markdown (or md). Remove the mysql
+client's \G terminator from the SQL before running this command.
+
 Use --stream jsonl or --stream tsv for incremental rows in text mode.
 Streams respect --limit, have no envelope, and may be partial on error.
 Result sets are capped by --limit (meta.truncated reports an early
@@ -76,7 +79,7 @@ incomplete dates retain the server's original text. On a readonly
 connection only read statements pass the client-side guard.
 Multi-statement scripts are not supported.`,
 		Args: cobra.MaximumNArgs(1),
-		Example: `  muxcat mysql query "SELECT id, email FROM users LIMIT 5"
+		Example: `  muxcat mysql query "SELECT * FROM users LIMIT 1" --output md
   muxcat mysql query "UPDATE users SET active = 1 WHERE id = 42"
   muxcat mysql query --file report.sql --json
   echo "SHOW TABLES" | muxcat mysql query --db analytics`,
@@ -89,6 +92,11 @@ Multi-statement scripts are not supported.`,
 			sqlText, err := resolveSQLInput(cmd, args)
 			if err != nil {
 				return err
+			}
+			if sqlutil.MySQLVerticalTerminator(sqlText) {
+				return output.NewError(output.CodeUnsupportedOperation,
+					`\G is a mysql client command`,
+					`remove the trailing \G and use --output markdown (or --output md) for vertical results`)
 			}
 			// The readonly guard intercepts writes before any dialing.
 			if err := guardQuery(conn, sqlText); err != nil {

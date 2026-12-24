@@ -148,19 +148,23 @@ func WriteEnvelope(w io.Writer, env Envelope) error {
 type Mode string
 
 const (
-	ModeAuto  Mode = "auto"
-	ModeTable Mode = "table"
-	ModePlain Mode = "plain"
-	ModeTSV   Mode = "tsv"
-	ModeJSON  Mode = "json"
+	ModeAuto     Mode = "auto"
+	ModeTable    Mode = "table"
+	ModePlain    Mode = "plain"
+	ModeTSV      Mode = "tsv"
+	ModeMarkdown Mode = "markdown"
+	ModeJSON     Mode = "json"
+	ModeChoices       = "auto|table|plain|tsv|markdown|md|json"
 )
 
-func validMode(m string) bool {
+func parseMode(m, source string) (Mode, error) {
 	switch Mode(m) {
-	case ModeAuto, ModeTable, ModePlain, ModeTSV, ModeJSON:
-		return true
+	case "md":
+		return ModeMarkdown, nil
+	case ModeTable, ModePlain, ModeTSV, ModeMarkdown, ModeJSON:
+		return Mode(m), nil
 	}
-	return false
+	return "", NewError(CodeConfigInvalid, "invalid "+source+" value: "+m, "valid values: "+ModeChoices)
 }
 
 // ResolveMode resolves the output mode, priority: --json > --output >
@@ -170,16 +174,10 @@ func ResolveMode(flagOutput string, flagJSON bool, def string, tty bool) (Mode, 
 		return ModeJSON, nil
 	}
 	if flagOutput != "" && flagOutput != string(ModeAuto) {
-		if !validMode(flagOutput) {
-			return "", NewError(CodeConfigInvalid, "invalid --output value: "+flagOutput, "valid values: auto|table|plain|tsv|json")
-		}
-		return Mode(flagOutput), nil
+		return parseMode(flagOutput, "--output")
 	}
 	if def != "" && def != string(ModeAuto) {
-		if !validMode(def) {
-			return "", NewError(CodeConfigInvalid, "invalid props.defaults.output value: "+def, "valid values: auto|table|plain|tsv|json")
-		}
-		return Mode(def), nil
+		return parseMode(def, "props.defaults.output")
 	}
 	if tty {
 		return ModeTable, nil

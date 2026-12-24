@@ -104,7 +104,7 @@ muxcat <connector> <command> --help. Global contracts:
 
 	pf := root.PersistentFlags()
 	pf.StringP("conn", "c", "", "connection name (a connection of a connector instance)")
-	pf.String("output", "auto", "output mode: auto|table|plain|tsv|json (explicit auto overrides configured output)")
+	pf.String("output", "auto", "output mode: "+output.ModeChoices+" (md lists fields vertically, explicit auto overrides configured output)")
 	pf.Bool("json", false, "shortcut for --output json; takes precedence over --output")
 	pf.Duration("timeout", DefaultTimeout, "positive command timeout")
 	pf.Int("limit", DefaultLimit, "maximum number of rows returned by queries (0 disables the cap)")

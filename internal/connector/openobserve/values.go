@@ -118,7 +118,7 @@ meta.truncated in JSON.`,
 	c.Flags().String("type", "logs", "stream type: logs|metrics|traces")
 	c.Flags().String("start-time", "", "values start time: unix microseconds, RFC3339, or a negative duration like -1h")
 	c.Flags().String("end-time", "", "values end time: unix microseconds, RFC3339, a negative duration, or now")
-	c.Flags().String("last", "", "relative time window shortcut: "+lastValues+" (mutually exclusive with --start-time/--end-time)")
+	c.Flags().String("last", "", lastUsage)
 	return c
 }
 

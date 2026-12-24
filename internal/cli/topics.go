@@ -1,6 +1,10 @@
 package cli
 
-import "github.com/spf13/cobra"
+import (
+	"github.com/spf13/cobra"
+
+	"github.com/ravenmk2/muxcat/internal/output"
+)
 
 // Help topics document the global contracts every command honors. They are
 // cobra additional help topics: not runnable, listed under "Additional help
@@ -10,11 +14,15 @@ func newHelpTopics() []*cobra.Command {
 		{
 			Use:   "output",
 			Short: "Output contract: envelope, output modes, meta fields",
-			Long: `Every muxcat command prints its result in one of four output modes,
-selected with --output (auto|table|plain|tsv|json) or --json (shortcut
+			Long: `Select an output mode with --output (` + output.ModeChoices + `) or --json (shortcut
 for --output json). auto renders table on a TTY and degrades to plain
 off-TTY. Explicit --output auto overrides the configured default.
 Colors are TTY-only; piped output is always clean.
+
+Use --output markdown (alias md) to read wide results vertically.
+Each record has a numbered heading and a list of fields in column order.
+Multiline values use code blocks. Markdown output uses no color.
+  muxcat conn ls --output md
 
 With --json each result uses a single envelope on stdout:
 

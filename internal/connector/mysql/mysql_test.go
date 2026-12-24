@@ -73,6 +73,39 @@ func addConn(t *testing.T, name string, extra ...string) string {
 	return out
 }
 
+func TestQueryVerticalHint(t *testing.T) {
+	setupEnv(t)
+	addConn(t, "local", "--port", "1", "--password", "s3cret")
+	stubStdinTTY(t, false)
+	const sql = "SELECT 'topsecret'\\G\r\n"
+	path := filepath.Join(t.TempDir(), "query.sql")
+	if err := os.WriteFile(path, []byte(sql), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{sql}, {"--file", path}, {"--file", "-"}, {"--json"}, {sql, "--output", "md"}} {
+		out, err := runMuxcatIn(t, strings.NewReader(sql), append([]string{"mysql", "query"}, args...)...)
+		e := output.ToError(err)
+		if err == nil || e.Code != output.CodeUnsupportedOperation || !strings.Contains(e.Message, `\G`) || !strings.Contains(e.Hint, "--output markdown") {
+			t.Fatal("expected a vertical output hint before dialing")
+		}
+		if out != "" || strings.Contains(e.Message+e.Hint, "topsecret") || strings.Contains(e.Message+e.Hint, "s3cret") {
+			t.Fatal("unexpected output or sensitive information in hint")
+		}
+	}
+}
+
+func TestReplicationPrivilegeHint(t *testing.T) {
+	for _, n := range []uint16{1142, 1227, 1064} {
+		e := classifyAdminErr(&gomysql.MySQLError{Number: n}, "query failed", replicationHint)
+		if e.Code != output.CodeQueryError || (strings.Contains(e.Hint, "REPLICATION CLIENT") && strings.Contains(e.Hint, "muxcat mysql grants")) != (n != 1064) {
+			t.Errorf("unexpected privilege hint for %d: %v", n, e)
+		}
+	}
+	if !strings.Contains(newReplicationCmd().Long, "REPLICATION CLIENT") {
+		t.Fatal("replication help lacks privileges")
+	}
+}
+
 func TestDecodeText(t *testing.T) {
 	for _, tc := range []struct {
 		dbType, text string

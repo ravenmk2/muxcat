@@ -12,7 +12,7 @@
         "defaults": {
           "type": "object",
           "properties": {
-            "output": { "enum": ["auto", "table", "plain", "tsv", "json"] },
+            "output": { "enum": ["auto", "table", "plain", "tsv", "markdown", "md", "json"] },
             "color": { "enum": ["auto", "always", "never"] },
             "timeout": { "type": "string", "format": "positive-go-duration" },
             "limit": { "type": "integer", "minimum": 0 }

@@ -11,7 +11,7 @@ import (
 )
 
 // Result is what a command hands to a Renderer.
-// The tabular carrier (Columns+Rows) is used by table/plain/tsv rendering;
+// The tabular carrier (Columns+Rows) is used by text renderers;
 // for JSON mode the envelope data prefers JSONData (e.g. query's rich
 // shape), then normalized Columns+Rows, then Value, then Message.
 // ColumnTypes optionally carries the columns' DatabaseTypeName() values,
@@ -71,6 +71,8 @@ func NewRenderer(mode Mode, color bool) Renderer {
 		return jsonRenderer{}
 	case ModeTSV:
 		return tsvRenderer{color: color}
+	case ModeMarkdown:
+		return markdownRenderer{}
 	case ModeTable:
 		return &tableRenderer{color: color}
 	default:

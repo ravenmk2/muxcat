@@ -49,6 +49,7 @@ API 核对的权威来源：官方文档（存在若干与实际不符之处，�
 |---|---|---|---|
 | `o2 stream ls` | `--type logs\|metrics\|traces`（默认 logs）、`--fetch-schema` | `GET /api/{org}/streams` | `--json` 为响应原样 `{list: [...]}`；文本列 `name, stream_type, storage_type, doc_num, storage_size, compressed_size` |
 | `o2 stream schema <name>` | `--type` | `GET /api/{org}/streams/{name}/schema` | `--json` 为响应原样单对象；文本列 `name, type`（schema 字段数组） |
+| `o2 fields <stream>` | `--type` | 同 `stream schema` | 顶层快捷命令，输出与 `stream schema` 相同 |
 
 flag 命名与取值对齐官方 API 的 query 参数（`type` / `fetchSchema`）。
 
@@ -60,14 +61,14 @@ flag 命名与取值对齐官方 API 的 query 参数（`type` / `fetchSchema`�
 
 ```
 o2 query [<sql> | --sql-file <path|->] [--start-time T] [--end-time T]
-         [--from N] [--size N] [--last 枚举]
+         [--from N] [--size N] [--last 时长]
 ```
 
 `POST /api/{org}/_search`，请求体 `{query:{sql, start_time, end_time, from, size}, timeout}`：
 
 - SQL 来源二选一：位置参数 或 `--sql-file`（`-` 读 stdin；stdin 是 TTY 时报 `MISSING_ARGUMENT`），互斥且必选其一。
 - `--start-time` / `--end-time` 对应 API 的 `start_time` / `end_time`（微秒），接受四种写法：Unix 微秒、RFC3339、负相对量（`-1h`、`-90m`，相对当前时刻）、`now`。
-- `--last` 为常用时间窗枚举快捷方式：`5m|15m|30m|1h|3h|6h|12h|24h|2d|7d`（对齐 O2 UI 相对时间档），与 `--start-time/--end-time` 互斥；缺省等效 `--last 1h`。
+- `--last` 接受至少 1 微秒的正 Go duration（如 `45m`、`2h`、`1h30m`）或整数天数（如 `3d`，每天固定 24 小时）。与 `--start-time/--end-time` 互斥，缺省等效 `--last 1h`。`query values` 共用这套规则。
 - `--from`（默认 0）、`--size`（默认 100）与 API 字段同名同义。
 - 时间窗按微秒校验，起止时间折算到同一微秒会报错。HTTP 客户端按实际超时生效，API 的 `timeout` 字段向上取整到秒。
 - `_search` 实际还有 query 参数 `type` / `is_ui_histogram` / `is_multi_stream_search` / `validate`（HTML 文档漏写，以实例 Swagger `/api-doc/openapi.json` 为准），本期未使用。
@@ -75,12 +76,12 @@ o2 query [<sql> | --sql-file <path|->] [--start-time T] [--end-time T]
 **渲染**：
 
 - `--json`：envelope data 为 `_search` 响应原样（`{took, hits, total, from, size, scan_size}`），不加工。
-- 文本模式（table/plain/tsv）将 `_timestamp` 固定在首列。直接选择的时间戳，以及可识别的 `MIN(_timestamp)`、`MAX(_timestamp)`（含 `AS last_seen` 等别名），按本地时区显示，保留六位微秒和 UTC 偏移，例如 `2026-01-02 15:04:05.123456 +08:00`。其余整数保留完整数值。
+- 文本模式（table/plain/tsv/markdown）将 `_timestamp` 固定在首列。直接选择的时间戳，以及可识别的 `MIN(_timestamp)`、`MAX(_timestamp)`（含 `AS last_seen` 等别名），按本地时区显示，保留六位微秒和 UTC 偏移，例如 `2026-01-02 15:04:05.123456 +08:00`。其余整数保留完整数值。
 - 简单字段和带 `AS` 别名的投影按选择顺序列出，即使每条 hit 都缺少该字段也保留表头。缺失字段和 JSON null 均显示为 `NULL`，空字符串显示为空白。通配符及其他表达式按 hits 中实际出现的字段补列。嵌套对象/数组显示为紧凑 JSON，行数受全局 `--limit` 限制。
 - 查询统计（took/total/scan_size）不进文本表格，保留在 JSON 原样响应中。
 - SQL 与 around 的文本表格均以 `NULL` 标示缺失字段和空值。单条命中有重名字段、命中不是对象或整批命中没有可展示列时，文本模式报 `QUERY_ERROR`，可用 `--json` 读取完整响应。values 保留大整数计数，复合值显示为紧凑 JSON。
 
-**错误透传**：服务端结构化错误体 `{code, message, hint?, suggestions?}`（如 20004 字段不存在、20005 函数未定义）映射为 `QUERY_ERROR`，`hint`/`suggestions` 拼入 envelope 的 `error.hint`，便于人与 AI 调用方自纠错。
+**错误透传**：服务端结构化错误体 `{code, message, hint?, suggestions?}`（如 20004 字段不存在、20005 函数未定义）映射为 `QUERY_ERROR`，`hint`/`suggestions` 拼入 envelope 的 `error.hint`。遇到 20004 时追加 `muxcat o2 fields <stream>` 指引，不额外请求 schema。可在编写 SQL 前运行 `muxcat o2 fields app_logs` 核对字段名和类型。
 
 **请求诊断**：SQL 查询失败时报告连接名、实际发送的起止时间（UTC）、请求总耗时（毫秒）、重试次数，以及响应中可用的 `trace_id` / `request_id`。仅当读取首个响应字节前发生 EOF 或连接重置时，客户端才在原超时预算内用同一请求体重试一次。HTTP 错误、响应体中断或取消请求直接返回。重试成功时诊断写入 stderr，stdout 仍可直接交给 JSON 解析器。
 

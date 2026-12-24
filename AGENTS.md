@@ -53,28 +53,19 @@ muxcat/
 - 示例凭据必须"一眼假"：禁止真实或看似真实的密钥形态（长 hex、JWT、证书片段），测试假值用 `s3cret`/`topsecret` 这类明显假名
 - 提交前 grep 自查；review 与 AI agent 复核纳入本条
 
-## 路线图
+## 测试与提交前检查
 
-✅ 已完成　📋 计划中（不分先后）
+新增或修改功能时同步更新测试，覆盖正常路径、失败路径和边界条件。修复缺陷时补充能复现问题的回归测试。涉及连接或凭据时，使用临时 `MUXCAT_HOME` 和本地模拟服务，检查 stdout、stderr 和错误信息均不泄露凭据。
 
-| 项目 | 状态 |
-|---|---|
-| 工程骨架 + SQLite | ✅ |
-| 自更新 upgrade | ✅ |
-| MySQL | ✅ |
-| Postgres | ✅ |
-| Redis | ✅ |
-| etcd | ✅ |
-| MongoDB | ✅ |
-| ElasticSearch | ✅ |
-| OpenObserve | ✅ |
-| RabbitMQ | ✅ |
-| AMQP | ✅ |
-| EMQX | ✅ |
-| MQTT | ✅ |
-| Jenkins | ✅ |
-| Nacos | ✅ |
-| TUI（只读连接与命令浏览） | ✅ |
-| 跨类型 conn ls 汇总 | ✅ |
-| 跨类型 conn test 批量连接测试 | ✅ |
-| 密钥轮换（导出至新目录） | ✅ |
+**修改 Go 代码或测试后，提交前必须在仓库根目录逐项执行以下检查，包括 `golangci-lint run ./...`。** Go 版本以 `go.mod` 为准。使用 `.github/workflows/test.yml` 指定的 golangci-lint 版本（当前为 `v2.16.0`）和仓库的 `.golangci.yml` 配置。
+
+| 检查项 | 环境 | 命令 |
+|---|---|---|
+| 静态检查与格式 | 使用 CI 指定版本 | `golangci-lint run ./...` |
+| Go 静态分析 | `CGO_ENABLED=0` | `go vet ./...` |
+| 全量测试 | `CGO_ENABLED=0` | `go test ./...` |
+| 竞态检测 | `CGO_ENABLED=1` | `go test -race ./...` |
+
+- 每项都要检查退出码。失败时修正并重跑，交付时逐项说明结果。环境受限时明确列出未执行的检查和原因。
+- 修改平台相关代码或构建配置时，按 `.github/workflows/test.yml` 验证 macOS 的 `amd64` 和 `arm64` 交叉编译。
+- 提交前复核差异并运行 `git diff --cached --check`。仅修改文档时，核对内容、命令和引用，可跳过 Go 检查。

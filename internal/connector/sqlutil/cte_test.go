@@ -2,6 +2,20 @@ package sqlutil
 
 import "testing"
 
+func TestMySQLVerticalTerminator(t *testing.T) {
+	for _, sql := range []string{`SHOW TABLES\G`, "SELECT 1 \\G \r\n", `SELECT 1\G; -- end`, `SELECT '\G'\G /* end */`, `SELECT 1--2\G`} {
+		if !MySQLVerticalTerminator(sql) {
+			t.Errorf("missed terminator in %q", sql)
+		}
+	}
+	for _, sql := range []string{`SELECT '\G'`, `SELECT "\G"`, "SELECT `\\G`", `SELECT 1 -- \G`, `SELECT 1 # \G`,
+		`SELECT 1 /* \G */`, `SELECT 1\g`, `SELECT 1\Gmore`, `SELECT 1\G; SELECT 2`, `SELECT 'unfinished\G`} {
+		if MySQLVerticalTerminator(sql) {
+			t.Errorf("false terminator in %q", sql)
+		}
+	}
+}
+
 func TestSQLiteStatement(t *testing.T) {
 	const trigger = "CREATE TRIGGER log AFTER INSERT ON t BEGIN INSERT INTO u VALUES (';'); DELETE FROM v; END;"
 	for _, stmt := range []string{trigger, "SELECT 1; SELECT 2;", "WITH t AS (SELECT ';') SELECT * FROM t;"} {

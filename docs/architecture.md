@@ -70,17 +70,18 @@ muxcat 是一个面向基础设施后端的统一命令行客户端：以内置 
 - Envelope 固定形状：
   `{ok, data, meta:{connector, connection, elapsed_ms, truncated}, error:{code, message, hint?}}`。
   成功时省略 `error`，没有数据时省略 `data`，部分失败时两者可同时出现；`hint` 可选；query 类命令的 data 为 `columns`（带 type）+ `rows` 二维数组 + `row_count` + `rows_affected`（查询路径为 `0`，DML 路径为影响行数）。
-- 输出模式：`--output auto|table|plain|tsv|json`，`--json` 为快捷方式且优先于一切；解析优先级 flag > `props.defaults.output` > auto；auto 时 TTY→table、非 TTY→plain。显式 `--output auto` 也能覆盖配置文件中的默认模式。
+- 输出模式：`--output auto|table|plain|tsv|markdown|md|json`，`--json` 为快捷方式且优先于一切；解析优先级 flag > `props.defaults.output` > auto；auto 时 TTY→table、非 TTY→plain。显式 `--output auto` 也能覆盖配置文件中的默认模式。
+- `--output markdown`（简写 `md`，两者均可设为默认值）按记录纵向展示。每条记录以 `### Row 1` 等编号标题开头，按原列顺序列出 `- **字段名**: 值`，保留同名列。多行值放在缩进代码块中，空结果显示 `*No rows.*`。普通键值对象按键名排序，作为单条记录展示。裸值和消息沿用纯文本。Markdown 不着色，不按终端宽度截断。
 - 表格结果使用 `--output tsv` 导出时，表头和数据采用相同的制表分隔格式。包含制表符、换行或双引号的字段用双引号包围，字段内的双引号写成两个双引号，与 SQL 的 `--stream tsv` 一致。
 - Elasticsearch、OpenObserve、RabbitMQ 和 Jenkins 的 `request --json` 将 JSON 响应体嵌入 `data.body`，保留数值精度和字段顺序。非 UTF-8 响应体使用 Base64，并附带 `data.body_encoding = "base64"`。响应头中的 Cookie、Set-Cookie、授权头和 API key 会脱敏。`request` 的响应正文属于调用方主动请求的数据，包括非 2xx 响应，保留原始业务字段。调用方应妥善处理可能含敏感数据的响应。当前不保存或复用 Cookie 会话。
 - 专用 HTTP 命令的错误消息、hint 和重试诊断会遮盖已知连接凭据、认证令牌和 Basic 编码值。写操作复用脱敏逻辑，不引入读取重试。登录、RabbitMQ 用户密码写入及带敏感参数的 Jenkins 构建失败时，不引用服务端错误正文。
 - HTTP 命令从 `--file -` 或 `--sql-file -` 读取时单独检查标准输入。即使 stdout 重定向，stdin 仍是终端时也会拒绝读取。
-- 裸值渲染：`Result.Value` 为单键 map 且标记 `Bare` 时，文本模式（plain/tsv/table）只输出值本身、不带 `key:` 标签（如 `redis get` 直接输出值），nil 值输出空行；JSON envelope 不受影响。
+- 裸值渲染：`Result.Value` 为单键 map 且标记 `Bare` 时，文本模式（plain/tsv/table/markdown）只输出值本身、不带 `key:` 标签（如 `redis get` 直接输出值），nil 值输出空行；JSON envelope 不受影响。
 - SQLite 的两种驱动均用 `[]byte` 表示 BLOB，使用 `CellStyle.AllBytesBinary` 让扫描和渲染都按值识别二进制。MySQL 和 Postgres 仍按列类型判断。
 - SQL 查询的 JSON 与 JSONL 用 `0x` 前缀的大写十六进制保留非 UTF-8 文本的原始字节。非有限浮点数以字符串 `"NaN"`、`"+Inf"`、`"-Inf"` 表示，有限浮点数仍输出 JSON 数值。日期时间字符串支持负年份和五位以上年份。
-- 单元格格式化：文本模式（table/plain/tsv）经 `Result.CellStyle` 格式化单元格——这是 connector 的可选声明（opt-in）；未声明（nil）时为 legacy 默认：nil → 空串、`[]byte` → string、其余 `fmt.Sprint`、无类别着色。声明后按配置渲染：`NullText`（如 `NULL`）、`BinaryHex`（二进制类型列的 `[]byte` → `0x` 大写 hex，类型取自 `Result.ColumnTypes` 的 `DatabaseTypeName()`）、`DateLayout`/`TimeLayout`（`time.Time` 布局）、`Palette`（按类别着色）。table 模式总宽超过终端宽度时从最宽列压缩单元格（`…` 尾缀，列下限保护），plain/tsv/json 不截断。
+- 单元格格式化：文本模式（table/plain/tsv/markdown）经 `Result.CellStyle` 格式化单元格——这是 connector 的可选声明（opt-in）；未声明（nil）时为 legacy 默认：nil → 空串、`[]byte` → string、其余 `fmt.Sprint`、无类别着色。声明后按配置渲染：`NullText`（如 `NULL`）、`BinaryHex`（二进制类型列的 `[]byte` → `0x` 大写 hex，类型取自 `Result.ColumnTypes` 的 `DatabaseTypeName()`）、`DateLayout`/`TimeLayout`（`time.Time` 布局）、`Palette`（按类别着色）。table 模式总宽超过终端宽度时从最宽列压缩单元格（`…` 尾缀，列下限保护），plain/tsv/markdown/json 不截断。
 - 降级：stdin/stdout 任一为管道视为非 TTY，auto 降级 plain 且**全局禁止交互**（缺必填参数直接报 `MISSING_ARGUMENT`，绝不等待输入）。
-- 颜色由 `props.defaults.color`（auto|always|never）、`--no-color` 和 `NO_COLOR` 环境变量共同决定，非 TTY 强制无色。Lip Gloss v2 渲染样式前由调用方判断是否启用颜色，不修改全局颜色配置。开启颜色后，文本模式按 `Result.Syntax` 选择 Chroma 语法高亮器（如 redis get 的 JSON 值），由 termenv 探测终端色彩能力和背景。
+- 颜色由 `props.defaults.color`（auto|always|never）、`--no-color` 和 `NO_COLOR` 环境变量共同决定，非 TTY 强制无色。Lip Gloss v2 渲染样式前由调用方判断是否启用颜色，不修改全局颜色配置。开启颜色后，除 Markdown 外的文本模式按 `Result.Syntax` 选择 Chroma 语法高亮器（如 redis get 的 JSON 值），由 termenv 探测终端色彩能力和背景。
 - degraded result（携带部分数据的失败）：命令可产出部分结果仍以错误结束（如 `etcd endpoint status` 部分 endpoint 失败）。实现：`cli.RenderPartial` —— 文本模式先正常渲染部分结果到 stdout、再返回错误由 stderr 输出 `Error:`/`Hint:`；JSON 模式不渲染，把 `Result.Payload()` 挂到 `*output.Error.Data`，root 的 exitError 将其写入 failure envelope 的 `data`（ok:false + data + error）。
 
 - 命令执行前解析输出模式及全局限制，拒绝负数 `--limit` 和非正 `--timeout`。命令未知、选项解析或参数数量错误返回退出码 2，输出模式不受错误选项与 `--json` 的先后顺序影响。失败和成功共用输出模式，部分失败保留 `meta`。命令执行期间复用本次读取的默认值，修改输出默认值后按新值渲染。
@@ -133,7 +134,7 @@ muxcat/
 │   ├── cli/               # cobra 命令树：root、config 组、connector 挂载、统一错误出口、渲染管线
 │   ├── config/            # 配置目录解析、Load/Save（原子写）、点路径 Get/Set
 │   ├── secret/            # 主密钥来源（file/keyring/env）、AES-256-GCM 加解密
-│   ├── output/            # Renderer（json/tsv/table/plain）、envelope、TTY/颜色决策、退出码与错误码
+│   ├── output/            # Renderer（json/tsv/table/plain/markdown）、envelope、TTY/颜色决策、退出码与错误码
 │   ├── upgrade/           # 自更新：GitHub release 查询、带重试下载、checksum 校验、自替换（见 docs/upgrade.md）
 │   └── connector/
 │       ├── sqlutil/       # SQL 输入、扫描与流式输出

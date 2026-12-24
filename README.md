@@ -91,6 +91,17 @@ Batch checks open existing SQLite files read-only, even with `ensureDb`.
 MQTT uses a fresh client ID to protect active sessions. If the broker
 requires a specific ID, verify it with `muxcat mqtt conn test local`.
 
+## Read wide results
+
+Use `--output markdown` or `--output md` to list fields vertically under
+a heading for each record. Multiline values appear in code blocks.
+
+```sh
+muxcat mysql query "SHOW CREATE TABLE users" --output md
+muxcat o2 fields app_logs
+muxcat o2 query "SELECT * FROM app_logs" --last 2h --limit 3 --output markdown
+```
+
 ## Stream query results
 
 MySQL, Postgres and SQLite support incremental output for result sets.

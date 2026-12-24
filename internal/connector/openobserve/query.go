@@ -3,6 +3,7 @@ package openobserve
 import (
 	"encoding/json"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"strconv"
@@ -15,22 +16,7 @@ import (
 	"github.com/ravenmk2/muxcat/internal/output"
 )
 
-// lastDurations is the --last enum: common relative time windows, aligned
-// with the OpenObserve UI's relative time options.
-var lastDurations = map[string]time.Duration{
-	"5m":  5 * time.Minute,
-	"15m": 15 * time.Minute,
-	"30m": 30 * time.Minute,
-	"1h":  time.Hour,
-	"3h":  3 * time.Hour,
-	"6h":  6 * time.Hour,
-	"12h": 12 * time.Hour,
-	"24h": 24 * time.Hour,
-	"2d":  48 * time.Hour,
-	"7d":  7 * 24 * time.Hour,
-}
-
-const lastValues = "5m|15m|30m|1h|3h|6h|12h|24h|2d|7d"
+const lastUsage = "relative window of at least 1us, e.g. 45m, 2h, 1h30m or 3d (whole days only for d). Mutually exclusive with --start-time/--end-time"
 
 func newQueryCmd() *cobra.Command {
 	c := &cobra.Command{
@@ -39,7 +25,8 @@ func newQueryCmd() *cobra.Command {
 		Short:   "Query logs with SQL (POST /api/{org}/_search)",
 		Long: `Query logs with SQL (POST /api/{org}/_search). The SQL comes
 from the positional argument or --sql-file <path> (- reads stdin);
-the two are mutually exclusive.
+the two are mutually exclusive. Use muxcat o2 fields <stream> to
+check field names and types before writing SQL.
 
 The time window defaults to the last hour: --last picks a relative
 window, or give --start-time/--end-time as unix microseconds,
@@ -57,7 +44,7 @@ original timeout. Errors report the connection, absolute time window,
 elapsed time, retry count and available trace/request IDs. A successful
 retry reports these details on stderr.`,
 		Args: cobra.MaximumNArgs(1),
-		Example: `  muxcat openobserve query "SELECT * FROM app_logs" --last 15m
+		Example: `  muxcat openobserve query "SELECT * FROM app_logs" --last 2h
   muxcat openobserve query "SELECT level, count(*) FROM app_logs GROUP BY level" --start-time -6h
   muxcat openobserve query --sql-file report.sql --json
   echo "SELECT * FROM app_logs" | muxcat o2 query --sql-file -`,
@@ -108,7 +95,7 @@ retry reports these details on stderr.`,
 	c.Flags().String("sql-file", "", "read the SQL from a file (- reads stdin); mutually exclusive with the sql argument")
 	c.Flags().String("start-time", "", "query start time: unix microseconds, RFC3339, or a negative duration like -1h")
 	c.Flags().String("end-time", "", "query end time: unix microseconds, RFC3339, a negative duration, or now")
-	c.Flags().String("last", "", "relative time window shortcut: "+lastValues+" (mutually exclusive with --start-time/--end-time)")
+	c.Flags().String("last", "", lastUsage)
 	c.Flags().Int("from", 0, "offset of the first hit (maps to the API's from field)")
 	c.Flags().Int("size", 100, "maximum number of hits (maps to the API's size field)")
 	c.AddCommand(newQueryAroundCmd(), newQueryValuesCmd())
@@ -155,15 +142,14 @@ func resolveSQL(cmd *cobra.Command, args []string) (string, error) {
 func resolveTimeWindow(cmd *cobra.Command, now time.Time) (time.Time, time.Time, error) {
 	end := now
 	startT := now.Add(-time.Hour)
-	if last := cli.FlagString(cmd, "last"); last != "" {
+	if cmd.Flags().Changed("last") {
 		if cmd.Flags().Changed("start-time") || cmd.Flags().Changed("end-time") {
 			return time.Time{}, time.Time{}, output.NewError(output.CodeMissingArgument,
 				"--last and --start-time/--end-time are mutually exclusive", "")
 		}
-		d, ok := lastDurations[last]
-		if !ok {
-			return time.Time{}, time.Time{}, output.NewError(output.CodeConfigInvalid,
-				"invalid --last value: "+last, "valid values: "+lastValues)
+		d, err := parseLast(cli.FlagString(cmd, "last"))
+		if err != nil {
+			return time.Time{}, time.Time{}, err
 		}
 		return now.Add(-d), end, nil
 	}
@@ -186,6 +172,19 @@ func resolveTimeWindow(cmd *cobra.Command, now time.Time) (time.Time, time.Time,
 			"start-time must be before end-time at microsecond precision", "")
 	}
 	return startT, end, nil
+}
+
+func parseLast(s string) (time.Duration, error) {
+	if days, ok := strings.CutSuffix(s, "d"); ok {
+		const day = 24 * time.Hour
+		n, err := strconv.ParseInt(days, 10, 64)
+		if err == nil && n > 0 && n <= math.MaxInt64/int64(day) {
+			return time.Duration(n) * day, nil
+		}
+	} else if d, err := time.ParseDuration(s); err == nil && d >= time.Microsecond {
+		return d, nil
+	}
+	return 0, output.NewError(output.CodeConfigInvalid, "invalid --last value", lastUsage)
 }
 
 // parseTime parses a --start-time/--end-time value: unix microseconds (all
